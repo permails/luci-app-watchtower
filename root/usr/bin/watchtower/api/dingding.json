@@ -2,7 +2,7 @@
     "_api": "这是 Watchtower:钉钉 api 文件",
     "_api": "【钉钉推送】",
     
-    "url": "\"https://oapi.dingtalk.com/robot/send?access_token=${dd_webhook}\"",
+    "url": "https://oapi.dingtalk.com/robot/send?access_token=${dd_webhook}",
     "data": "@${tempjsonpath}",
     "content_type": "Content-Type:application/json",
     "str_title_start": "**",

@@ -22,8 +22,9 @@ logread -f 2>/dev/null | while IFS= read -r line; do
 			if [ ! -f "$LOCK" ]; then
 				touch "$LOCK"
 				_log "Triggered by: $line"
+				echo "$line" >> /tmp/watchtower/login_monitor
 				(
-					/usr/bin/watchtower/watchtower event_iface "rt" "" >/dev/null 2>&1
+					/usr/bin/watchtower/watchtower event_iface "rt" >/dev/null 2>&1
 					sleep 15
 					rm -f "$LOCK"
 				) &

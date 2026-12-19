@@ -644,10 +644,11 @@ function unattended(){
 # 检测网络状态
 function rand_geturl(){
 	function getcheck(){
-		local urllist="https://www.163.com https://www.qq.com https://www.baidu.com https://www.qidian.com https://www.douban.com"
+		local urllist="https://www.baidu.com https://www.qq.com https://www.163.com"
 		local url_number=`expr $(echo "$urllist"|grep -o ' '|wc -l) + 1`
 		local url_str=`echo "$urllist"|awk -v i=$(rand 1 $url_number) '{print $i}'`
-		echo `curl -k -s -w "%{http_code}" -m 5 ${url_str} -A "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36" -o /dev/null`
+		local code=$(curl -k -s -L -w "%{http_code}" --connect-timeout 4 -m 6 ${url_str} -A "Mozilla/5.0" -o /dev/null)
+		case "$code" in 200|301|302) echo 200 ;; *) echo "$code" ;; esac
 	}
 	local check=`getcheck`
 	while [ -z "$check" ] || [ "$check" -ne "200" ]; do
@@ -997,7 +998,7 @@ function cputop(){
 
 # 生成日志监控文件，避免后台影响 wait 语句
 function get_syslog(){
-	kill -9 `pgrep -f "logread -f -p notice"` 2>/dev/null
+	for _lp in $(/bin/busybox ps w | awk '$5 == "logread" && $6 == "-f" && $7 == "-p" && $8 == "notice" {print $1}'); do kill -9 "$_lp" 2>/dev/null; done
 	[ -z "$web_logged" ] && [ -z "$ssh_logged" ] && [ -z "$web_login_failed" ] && [ -z "$ssh_login_failed" ] && return
 	rm -f ${dir}login_monitor >/dev/null 2>&1
 
@@ -1157,7 +1158,7 @@ function send(){
 		local systemload=`cat /proc/loadavg|awk '{print $1" "$2" "$3}'`
 		local cpuload=`getcpu`
 		local ramload=`free -m|sed -n '2p'|awk '{printf "%.2f%%\n",($3/$2)*100}'`
-		local Qwai=`curl -o /dev/null --connect-timeout ${google_check_timeout} -s -w %{http_code} www.google.com`
+		local Qwai=`curl -o /dev/null --connect-timeout ${google_check_timeout} --max-time ${google_check_timeout} -s -w %{http_code} www.google.com`
 		if [[ "$Qwai" -eq "200" ]] || [[ "$Qwai" -eq "301" ]] || [[ "$Qwai" -eq "302" ]]; then
 			local Qwai_status="${MSG_CONNECTED_EXC}"
 		else
@@ -1251,11 +1252,20 @@ if [ "$1" ] ;then
 		client) get_client; rc=$? ;;
 		test) send test; rc=$? ;;
 		event_iface)
-			if [ "$watchtower_ipv4" != "0" ] || [ "$watchtower_ipv6" != "0" ]; then
+			watchtower_disturb; disturb=$?
+			if [ "$2" = "rt" ]; then
+				[ -f "${dir}login_monitor" ] && [ -s "${dir}login_monitor" ] || get_syslog
+				login_send
+			elif [ "$watchtower_ipv4" != "0" ] || [ "$watchtower_ipv6" != "0" ]; then
 				rand_geturl
 				ip_changes
 			fi
-			rc=$?
+			if [ -n "$title" ] && [ -n "$content" ] && [ "$disturb" -eq "0" ]; then
+				[ -n "$device_name" ] && title="【$device_name】$title"
+				( echo "$lite_enable"|grep -q "content" ) && content="$title"
+				diy_send "${title}" "${content}" "${jsonpath}" >/dev/null 2>&1
+				rc=$?
+			fi
 			;;
 		*) echo "Unknown command: $1" >&2; rc=1 ;;
 	esac
