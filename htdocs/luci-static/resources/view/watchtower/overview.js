@@ -86,7 +86,8 @@ return view.extend({
 			callHostHints(),
 			uci.load('watchtower'),
 			common.getServiceStatus(),
-			common.readFile('/tmp/watchtower/ipAddress')
+			common.readFile('/tmp/watchtower/ipAddress'),
+			common.getRouterTime()
 		]);
 	},
 
@@ -95,6 +96,7 @@ return view.extend({
 		var hosts = data[0] || {};
 		var latestRunning = !!data[2];
 		var latestContent = data[3] || '';
+		var latestNow = data[4] || Math.floor(Date.now() / 1000);
 		var filterText = '';
 
 		var pageBadge = E('span', { 'id': 'pb_service_badge', 'class': 'pb-dot pb-dot-muted' });
@@ -145,10 +147,12 @@ return view.extend({
 				Promise.all([
 					common.getServiceStatus(),
 					common.readFile('/tmp/watchtower/ipAddress'),
-					uci.load('watchtower')
+					uci.load('watchtower'),
+					common.getRouterTime()
 				]).then(function(res) {
 					latestRunning = !!res[0];
 					latestContent = res[1] || '';
+					latestNow = res[3] || latestNow;
 					renderAll(latestRunning, latestContent);
 				}).finally(function() {
 					btn.disabled = false;
@@ -162,7 +166,7 @@ return view.extend({
 			var sleeptime = uci.get('watchtower', 'watchtower', 'sleeptime') || '60';
 			var channel = getChannelSummary();
 			var dnd = getDndSummary();
-			var clients = common.parseClients(ipAddrContent, hosts);
+			var clients = common.parseClients(ipAddrContent, hosts, latestNow);
 
 			var ifaces = {};
 			for (var i = 0; i < clients.length; i++) {
@@ -379,7 +383,7 @@ return view.extend({
 		}
 
 		function renderClientsTable(content) {
-			var allClients = common.parseClients(content, hosts);
+			var allClients = common.parseClients(content, hosts, latestNow);
 			var filtered = allClients.filter(function(c) {
 				if (!filterText) return true;
 				return (c.name.toLowerCase().indexOf(filterText) !== -1 ||
@@ -441,11 +445,13 @@ return view.extend({
 			return Promise.all([
 				common.getServiceStatus(),
 				common.readFile('/tmp/watchtower/ipAddress'),
-				uci.load('watchtower')
+				uci.load('watchtower'),
+				common.getRouterTime()
 			]).then(function(res) {
 				if (actionInProgress) return;
 				latestRunning = !!res[0];
 				latestContent = res[1] || '';
+				latestNow = res[3] || latestNow;
 				if (document.getElementById('pb_status_panel')) {
 					renderAll(latestRunning, latestContent);
 				}

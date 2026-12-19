@@ -1,31 +1,30 @@
 {
-    "_api": "这是 PushDeer推送 api 文件",
-    "_api": "【PushDeer推送】",
-    
     "url": "${pushdeer_srv}/message/push",
     "data": "@${tempjsonpath}",
-    "content_type": "Content-Type:application/json",
-    "str_title_start": "**【",
-    "str_title_end": "】**",
-    "str_linefeed": "\\n\\n",
-    "str_splitline": "\\n\\n---\\n\\n",
+    "content_type": "Content-Type: application/json",
+    "str_title_start": "#### ",
+    "str_title_end": "",
+    "str_linefeed": "\\n",
+    "str_splitline": "\\n\\n",
     "str_space": " ",
-    "str_tab": " ",
-    "table_tab": "┋",
+    "str_tab": "",
+    "font_red": "",
     "font_green": "",
     "font_green2": "",
-    "font_red": "",
     "font_blue": "",
     "font_purple": "",
     "font_end": "",
     "font_end2": "",
-    "percentsym": "",
+    "percentsym": "%",
     "boldstar": "**",
-    "type":
-      {
-	      "pushkey": "\"${pushdeer_key}\"",
-	      "type": "\"markdown\"",
-	      "text": "\"${1}\"",
-	      "desp": "\"${nowtime}${str_linefeed}${2}\""
-      }
+    "codewrap": "`",
+    "quotestart": "",
+    "quoteend": "",
+    "table_tab": "|",
+    "type": {
+        "pushkey": "${pushdeer_key}",
+        "type": "markdown",
+        "text": "${1}",
+        "desp": "> 🕒 ${nowtime}\\n\\n${2}"
+    }
 }

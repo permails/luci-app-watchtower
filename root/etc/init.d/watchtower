@@ -56,7 +56,7 @@ start() {
 stop() {
 	_kill_target "$PID_RT" "/usr/bin/watchtower/rt_watch.sh"
 	_kill_target "$PID_MAIN" "/usr/bin/watchtower/watchtower"
-	rm -f /tmp/watchtower/*.lock
+	rm -rf /tmp/watchtower/*.lock /tmp/watchtower/watchtower.lock.d
 	_log_event "Watchtower service stopped"
 	echo "watchtower exit ..."
 }

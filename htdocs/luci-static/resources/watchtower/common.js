@@ -3,82 +3,17 @@
 'require baseclass';
 'require fs';
 
-return baseclass.extend({
-	readFile: function (path) {
-		return fs.read_direct(path).catch(function () {
-			return fs.read(path).then(function (res) {
-				return (res && typeof res.data === 'string') ? res.data : '';
-			});
-		}).catch(function () {
-			return '';
-		});
-	},
+function _ensureStyles() {
+	if (typeof document === 'undefined' || !document.head || document.getElementById('pb_common_styles')) {
+		return;
+	}
+	var styleEl = document.createElement('style');
+	styleEl.id = 'pb_common_styles';
+	styleEl.textContent = _STYLE_LINES.join('\n');
+	document.head.appendChild(styleEl);
+}
 
-	getServiceStatus: function () {
-		return fs.exec_direct('/bin/busybox', ['ps']).then(function (res) {
-			return !!(res && res.indexOf('/usr/bin/watchtower/watchtower') !== -1);
-		}).catch(function () {
-			return false;
-		});
-	},
-
-	parseClients: function (ipAddressContent, hosts) {
-		var lines = (ipAddressContent || '').trim().split('\n');
-		var clients = [];
-		var now = Math.floor(Date.now() / 1000);
-
-		for (var i = 0; i < lines.length; i++) {
-			var line = lines[i].trim();
-			if (!line) continue;
-			var parts = line.split(/\s+/);
-			if (parts.length >= 2) {
-				var ip = parts[0] || '';
-				var mac = (parts[1] || '').toUpperCase();
-				var name = parts[2] || '';
-				var upTime = parseInt(parts[3] || '0', 10);
-				var iface = parts[4] || '';
-
-				if ((!name || name === 'Unknown' || name === '-') && hosts && hosts[mac.toLowerCase()]) {
-					name = hosts[mac.toLowerCase()].name || hosts[mac.toLowerCase()].ipv4 || name;
-				}
-				if (name === 'Unknown' || name === '-') name = '';
-				if (iface === '-') iface = '';
-
-				var uptimeSec = (upTime > 0 && now >= upTime) ? (now - upTime) : -1;
-
-				clients.push({
-					ip: ip,
-					mac: mac,
-					name: name || _('Unknown Device'),
-					iface: iface,
-					uptimeSec: uptimeSec,
-					duration: uptimeSec >= 0 ? this.formatDuration(uptimeSec) : ''
-				});
-			}
-		}
-		return clients;
-	},
-
-	formatDuration: function (seconds) {
-		if (isNaN(seconds) || seconds < 0) return '';
-		var days = Math.floor(seconds / 86400);
-		var hours = Math.floor((seconds % 86400) / 3600);
-		var minutes = Math.floor((seconds % 3600) / 60);
-		var secs = Math.floor(seconds % 60);
-
-		var res = '';
-		if (days > 0) res += days + _('d ');
-		if (hours > 0 || days > 0) res += hours + _('h ');
-		if (minutes > 0 || hours > 0 || days > 0) res += minutes + _('m ');
-		res += secs + _('s');
-		return res;
-	},
-
-	injectStyles: function () {
-		if (document.getElementById('pb_common_styles')) {
-			return E([]);
-		}
-		var styleEl = E('style', { 'id': 'pb_common_styles' }, [
+var _STYLE_LINES = [
 			/* ===== 1. Top Menu Segmented Control (23.05 Bootstrap + 25.x Light/Dark) ===== */
 			'#maincontent ul.tabs {',
 			'  display: flex; flex-wrap: wrap; gap: 4px; padding: 4px; margin: 0 0 16px 0;',
@@ -485,8 +420,24 @@ return baseclass.extend({
 			'#cbi-watchtower div[data-tab] > .cbi-value:hover {',
 			'  background: color-mix(in srgb, var(--primary-color-high) 2%, transparent);',
 			'}',
+			'#cbi-watchtower .cbi-value {',
+			'  align-items: flex-start;',
+			'}',
+			'#cbi-watchtower .cbi-value-title {',
+			'  padding-top: 7px;',
+			'}',
+			'#cbi-watchtower .cbi-value-field > input[type="checkbox"],',
+			'#cbi-watchtower .cbi-value-field > .cbi-checkbox {',
+			'  margin-top: 8px;',
+			'}',
 			'#cbi-watchtower .cbi-value-description {',
-			'  margin-top: 5px; font-size: 12px; line-height: 1.5; color: var(--text-color-medium);',
+			'  margin: 6px 0 0 1.35em; font-size: 12px; line-height: 1.5; color: var(--text-color-medium);',
+			'}',
+			'#cbi-watchtower .cbi-value-description:not(:empty)::before {',
+			'  top: 0.25em;',
+			'}',
+			'#cbi-watchtower .cbi-value-description > br:first-child {',
+			'  display: none;',
 			'}',
 			'#cbi-watchtower input[type="text"], #cbi-watchtower input[type="password"], #cbi-watchtower select, #cbi-watchtower textarea {',
 			'  border-radius: 6px; border: 1px solid var(--border-color-medium);',
@@ -609,8 +560,92 @@ return baseclass.extend({
 			'  .pb-panel-body table.table .tr:not(.table-titles):not(.placeholder) .td { flex: 1 1 100%; }',
 			'  #modal_overlay > .modal.cbi-modal > .button-row .cbi-button { flex: 1 1 auto; }',
 			'}'
-		].join('\n'));
-		document.head.appendChild(styleEl);
+		];
+
+_ensureStyles();
+
+return baseclass.extend({
+	readFile: function (path) {
+		return fs.read_direct(path).catch(function () {
+			return fs.read(path).then(function (res) {
+				return (res && typeof res.data === 'string') ? res.data : '';
+			});
+		}).catch(function () {
+			return '';
+		});
+	},
+
+	getServiceStatus: function () {
+		return fs.exec_direct('/bin/busybox', ['ps']).then(function (res) {
+			return !!(res && res.indexOf('/usr/bin/watchtower/watchtower') !== -1);
+		}).catch(function () {
+			return false;
+		});
+	},
+
+	getRouterTime: function () {
+		return fs.exec_direct('/bin/busybox', ['date', '+%s']).then(function (res) {
+			var ts = parseInt((res || '').trim(), 10);
+			return (ts > 0) ? ts : Math.floor(Date.now() / 1000);
+		}).catch(function () {
+			return Math.floor(Date.now() / 1000);
+		});
+	},
+
+	parseClients: function (ipAddressContent, hosts, routerNow) {
+		var lines = (ipAddressContent || '').trim().split('\n');
+		var clients = [];
+		var now = (typeof routerNow === 'number' && routerNow > 0) ? routerNow : Math.floor(Date.now() / 1000);
+
+		for (var i = 0; i < lines.length; i++) {
+			var line = lines[i].trim();
+			if (!line) continue;
+			var parts = line.split(/\s+/);
+			if (parts.length >= 2) {
+				var ip = parts[0] || '';
+				var mac = (parts[1] || '').toUpperCase();
+				var name = parts[2] || '';
+				var upTime = parseInt(parts[3] || '0', 10);
+				var iface = parts[4] || '';
+
+				if ((!name || name.toLowerCase() === 'unknown' || name === '-') && hosts && hosts[mac.toLowerCase()]) {
+					name = hosts[mac.toLowerCase()].name || hosts[mac.toLowerCase()].ipv4 || name;
+				}
+				if (name.toLowerCase() === 'unknown' || name === '-') name = '';
+				if (iface === '-') iface = '';
+
+				var uptimeSec = (upTime > 0 && now >= upTime) ? (now - upTime) : -1;
+
+				clients.push({
+					ip: ip,
+					mac: mac,
+					name: name || _('Unknown Device'),
+					iface: iface,
+					uptimeSec: uptimeSec,
+					duration: uptimeSec >= 0 ? this.formatDuration(uptimeSec) : ''
+				});
+			}
+		}
+		return clients;
+	},
+
+	formatDuration: function (seconds) {
+		if (isNaN(seconds) || seconds < 0) return '';
+		var days = Math.floor(seconds / 86400);
+		var hours = Math.floor((seconds % 86400) / 3600);
+		var minutes = Math.floor((seconds % 3600) / 60);
+		var secs = Math.floor(seconds % 60);
+
+		var res = '';
+		if (days > 0) res += days + _('d ');
+		if (hours > 0 || days > 0) res += hours + _('h ');
+		if (minutes > 0 || hours > 0 || days > 0) res += minutes + _('m ');
+		res += secs + _('s');
+		return res;
+	},
+
+	injectStyles: function () {
+		_ensureStyles();
 		return E([]);
 	}
 });

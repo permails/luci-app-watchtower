@@ -1,8 +1,16 @@
 #!/bin/sh
 
 LANG=$(uci get luci.main.lang 2>/dev/null)
+USE_ZH=0
+case "$LANG" in
+	zh_cn|zh-cn|zh_hans|zh-hans|zh_CN|zh_Hans) USE_ZH=1 ;;
+	auto|"")
+		[ -f /usr/lib/lua/luci/i18n/watchtower.zh-cn.lmo ] && USE_ZH=1
+		[ -f /usr/lib/lua/luci/i18n/base.zh-cn.lmo ] && USE_ZH=1
+		;;
+esac
 
-if [ "$LANG" = "zh_cn" ]; then
+if [ "$USE_ZH" = "1" ]; then
     MSG_CLIENT_NAME="客户端名"
     MSG_CLIENT_IP="客户端IP"
     MSG_CLIENT_MAC="客户端MAC"

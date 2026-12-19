@@ -6,8 +6,12 @@
 			"path": "admin/services/watchtower/overview"
 		},
 		"depends": {
-			"acl": [ "luci-app-watchtower" ],
-			"uci": { "watchtower": true }
+			"acl": [
+				"luci-app-watchtower"
+			],
+			"uci": {
+				"watchtower": true
+			}
 		}
 	},
 	"admin/services/watchtower/overview": {

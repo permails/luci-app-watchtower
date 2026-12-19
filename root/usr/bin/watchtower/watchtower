@@ -11,16 +11,219 @@ function get_config(){
 # 初始化设置信息
 source /usr/bin/watchtower/i18n.sh
 
+function _ascii(){
+	printf "%s" "$1" | LC_ALL=C tr -cd '\11\12\40-\176'
+}
+
+function _log(){
+	[ -z "$logfile" ] || [ "$logfile" = "/dev/null" ] && return
+	echo "$(date "+%Y-%m-%d %H:%M:%S") $(_ascii "$1")" >> "${logfile}"
+}
+
+function _esc(){
+	if [ "$parse_mode" = "HTML" ]; then
+		printf "%s" "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+	else
+		printf "%s" "$1"
+	fi
+}
+
+function _truncate_body(){
+	local body="$1" max_len="$2" mode="$3"
+	printf "%s" "$body" | awk -v max_len="$max_len" -v mode="$mode" '
+	BEGIN { out = ""; trunc = 0 }
+	{
+		gsub(/\\n/, "\n")
+		n = split($0, lines, "\n")
+		for (i = 1; i <= n; i++) {
+			line = lines[i]
+			add = (out == "" ? length(line) : length(out) + 1 + length(line))
+			if (out != "" && add > max_len) {
+				trunc = 1
+				break
+			}
+			out = (out == "" ? line : out "\n" line)
+		}
+		if (trunc) exit
+	}
+	END {
+		if (trunc && mode == "HTML") {
+			tmp = out; oq = gsub(/<blockquote/, "", tmp)
+			tmp = out; cq = gsub(/<\/blockquote>/, "", tmp)
+			if (oq > cq) out = out "\n</blockquote>"
+		}
+		if (trunc) out = out "\n… (内容过长已截断)"
+		printf "%s", out
+	}'
+}
+
+function _append_sec(){
+	content="${content:+${content}${str_splitline}}$1"
+}
+
+function _fmt_title(){
+	local raw="$1"
+	local prefix=""
+	[ -n "$device_name" ] && prefix="${device_name} · "
+	case "$raw" in
+		📡*|🟢*|🔴*|🌐*|🔄*|🔐*|🚨*|🔥*|📶*|🔔*)
+			local ico="${raw%% *}"
+			local rest="${raw#* }"
+			echo "${ico} ${prefix}${rest}"
+			;;
+		*)
+			echo "📡 ${prefix}${raw}"
+			;;
+	esac
+}
+function _get_lan_devs(){
+	local devs=""
+	if command -v ubus >/dev/null 2>&1; then
+		for ifc in $(ubus list 2>/dev/null | grep "^network\.interface\." | grep -viE "loopback|\.wan|wan6|modem|moden"); do
+			local d=$(ubus call "$ifc" status 2>/dev/null | /usr/bin/jq -r '.l3_device // .device // empty' 2>/dev/null)
+			[ -n "$d" ] && devs="${devs:+$devs }$d"
+		done
+	fi
+	[ -z "$devs" ] && devs=$(awk '$6 ~ /^br-/ {print $6}' /proc/net/arp 2>/dev/null | sort -u | tr "\n" " ")
+	echo "$devs"
+}
+
+
+function _new_device_allowed(){
+	local mac_l=$(printf "%s" "$1" | tr 'A-Z' 'a-z')
+	[ -z "$mac_l" ] && return 0
+	if [ -n "$new_device_blacklist" ] && printf "%s\n" "$new_device_blacklist" | grep -qiw "$mac_l"; then
+		return 0
+	fi
+	if [ -n "$new_device_whitelist" ] && printf "%s\n" "$new_device_whitelist" | grep -qiw "$mac_l"; then
+		return 1
+	fi
+	local km_file="/usr/bin/watchtower/api/known_macs"
+	case "$new_device_filter" in
+		blacklist)
+			return 1
+			;;
+		unknown)
+			touch "$km_file" 2>/dev/null
+			if grep -qiw "$mac_l" "$km_file" 2>/dev/null; then
+				return 1
+			fi
+			echo "$mac_l" >> "$km_file"
+			return 0
+			;;
+		*)
+			return 0
+			;;
+	esac
+}
+
+function _is_lan_dev(){
+	local dev="$1"
+	[ -z "$dev" ] && return 1
+	for d in $LAN_DEVS; do
+		[ "$d" = "$dev" ] && return 0
+	done
+	return 1
+}
+
+function _scan_lan_ips(){
+	local out=""
+	while read -r ip _ flags _ _ dev; do
+		case "$flags" in
+			0x2|0x6) ;;
+			*) continue ;;
+		esac
+		case "$ip" in
+			""|169.254.*) continue ;;
+		esac
+		_is_lan_dev "$dev" && out="${out}${ip}\n"
+	done < /proc/net/arp
+	if [ -n "$wlan_interface" ] && [ -f /tmp/dhcp.leases ]; then
+		for wif in $wlan_interface; do
+			for wmac in $(iw dev "$wif" station dump 2>/dev/null | awk '/^Station / {print tolower($2)}'); do
+				local wip=$(awk -v m="$wmac" 'tolower($2) == m {print $3; exit}' /tmp/dhcp.leases 2>/dev/null)
+				[ -n "$wip" ] && out="${out}${wip}\n"
+			done
+		done
+	fi
+	local lan_if="${LAN_DEVS%% *}"
+	if [ -n "$lan_if" ]; then
+		local cand=$( {
+			uci show dhcp 2>/dev/null | sed -n "s/^dhcp\..*\.ip='\?\([0-9.]*\)'\?$/\1/p"
+			[ -f /tmp/dhcp.leases ] && awk '{print $3}' /tmp/dhcp.leases
+		} | grep -oE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' | sort -u )
+		if [ -n "$cand" ]; then
+			local hits_file="${dir}probe_hits.$$" _cnt=0 cip
+			: > "$hits_file"
+			for cip in $cand; do
+				[ -f "${dir}ipAddress" ] && awk -v ip="$cip" '$1 == ip {f=1; exit} END{exit !f}' "${dir}ipAddress" && continue
+				printf "%b" "$out" | grep -qx "$cip" && continue
+				( (arping -I "$lan_if" -c 1 -f -w 1 "$cip" >/dev/null 2>&1 || ping -c 1 -W 1 "$cip" >/dev/null 2>&1) && echo "$cip" >> "$hits_file" ) &
+				_cnt=$((_cnt + 1))
+				[ $((_cnt % 32)) -eq 0 ] && wait
+			done
+			wait
+			[ -s "$hits_file" ] && out="${out}$(cat "$hits_file")\n"
+			rm -f "$hits_file"
+		fi
+	fi
+	printf "%b" "$out" | grep -oE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' | sort -u
+}
+
+function _get_wifi_uptime(){
+	local mac_l=$(printf "%s" "$1" | tr 'A-Z' 'a-z')
+	[ -z "$mac_l" ] || [ -z "$wlan_interface" ] && return 1
+	for wif in $wlan_interface; do
+		local sec=$(iw dev "$wif" station dump 2>/dev/null | awk -v m="$mac_l" '
+			/^Station / { hit = (tolower($2) == m) }
+			hit && /connected time:/ { print $3; exit }
+		')
+		if [ -n "$sec" ] && [ "$sec" -ge 0 ] 2>/dev/null; then
+			echo "$sec"
+			return 0
+		fi
+	done
+	return 1
+}
+
+function _get_online_since(){
+	local ip="$1" mac="$2"
+	local mac_l=$(printf "%s" "$mac" | tr 'A-Z' 'a-z')
+	local now=$(date +%s)
+	local wsec=$(_get_wifi_uptime "$mac")
+	local ts=""
+	if [ -n "$wsec" ]; then
+		ts=$((now - wsec))
+	elif [ -f "${dir}online_since" ]; then
+		local old_ts=$(awk -v ip="$ip" -v m="$mac_l" '$1 == ip || (m != "unknown" && m != "" && tolower($2) == m) {print $3; exit}' "${dir}online_since")
+		[ -n "$old_ts" ] && [ "$old_ts" -gt 0 ] 2>/dev/null && ts="$old_ts"
+	fi
+	[ -z "$ts" ] && ts="$now"
+	if [ -f "${dir}online_since" ]; then
+		awk -v ip="$ip" -v m="$mac_l" '$1 != ip && !(m != "unknown" && m != "" && tolower($2) == m)' "${dir}online_since" > "${dir}online_since.tmp" 2>/dev/null
+		mv -f "${dir}online_since.tmp" "${dir}online_since" 2>/dev/null
+	fi
+	echo "${ip} ${mac} ${ts}" >> "${dir}online_since"
+	echo "$ts"
+}
+
+function _del_online_since(){
+	local ip="$1" mac_l=$(printf "%s" "$2" | tr 'A-Z' 'a-z')
+	[ -f "${dir}online_since" ] || return 0
+	awk -v ip="$ip" -v m="$mac_l" '$1 != ip && !(m != "" && m != "unknown" && tolower($2) == m)' "${dir}online_since" > "${dir}online_since.tmp" 2>/dev/null
+	mv -f "${dir}online_since.tmp" "${dir}online_since" 2>/dev/null
+}
+
 function read_config(){
-	get_config "watchtower_enable" "lite_enable" "device_name" "sleeptime" "oui_dir" "oui_data" "reset_regularly" "debuglevel" "device_aliases" \
-	"watchtower_ipv4" "ipv4_interface" "watchtower_ipv6" "ipv6_interface" "watchtower_up" "watchtower_down" "cpuload_enable" "cpuload" "temperature_enable" "temperature" \
-	"regular_time" "regular_time_2" "regular_time_3" "interval_time" \
+	get_config "watchtower_enable" "device_name" "sleeptime" "oui_dir" "oui_data" "reset_regularly" "debuglevel" "device_aliases" \
+	"watchtower_ipv4" "ipv4_interface" "watchtower_ipv6" "ipv6_interface" "watchtower_up" "watchtower_down" "new_device_blacklist" "new_device_whitelist" "new_device_filter" "cpuload_enable" "cpuload" "temperature_enable" "temperature" \
+	"regular_time" "interval_time" \
 	"client_usage" "client_usage_max" "client_usage_disturb" "client_usage_whitelist" \
 	"web_logged" "ssh_logged" "web_login_failed" "ssh_login_failed" "login_max_num" "web_login_black" "ip_white_list" "ip_black_timeout" \
-	"watchtower_sheep" "starttime" "endtime" "watchtower_whitelist" "watchtower_blacklist" "watchtower_interface" "MAC_online_list" "MAC_offline_list" \
+	"watchtower_sheep" "starttime" "endtime" "macmechanism" "macmechanism2" "watchtower_whitelist" "watchtower_blacklist" "watchtower_interface" "MAC_online_list" "MAC_offline_list" \
 	"up_timeout" "down_timeout" "timeout_retry_count" "thread_num" "soc_code" "pve_host" "pve_port"\
 	"err_enable" "err_sheep_enable" "err_device_aliases" "network_err_event" "system_time_event" "autoreboot_time" "network_restart_time" "public_ip_event" "public_ip_retry_count" \
-	"jsonpath" "api_url" "dd_webhook" "we_webhook" "pp_token" "pp_channel" "pp_webhook" "pp_topic_enable" "pp_topic" "fs_webhook" "pushdeer_key" "pushdeer_srv_enable" "pushdeer_srv" "bark_srv_enable" "bark_srv" "bark_token" "bark_sound" "bark_icon" "bark_icon_enable" "bark_level" "tg_token" "tg_chatid" "slack_webhook" "mattermost_webhook" "discord_webhook" "ntfy_server" "ntfy_topic"
+	"jsonpath" "api_url" "dd_webhook" "we_webhook" "pp_token" "pp_channel" "pp_webhook" "pp_topic_enable" "pp_topic" "fs_webhook" "pushdeer_key" "pushdeer_srv_enable" "pushdeer_srv" "bark_srv_enable" "bark_srv" "bark_token" "bark_sound" "bark_icon" "bark_icon_enable" "bark_level" "tg_token" "tg_chatid" "slack_webhook" "mattermost_webhook" "discord_webhook" "ntfy_server" "ntfy_topic" "smtp_server" "smtp_port" "smtp_user" "smtp_pass" "smtp_from" "smtp_to" "smtp_tls"
 	
 	for str_version in "wrtbwmon" "iputils-arping" "curl" "iw"; do
 		local ver=$(opkg list-installed 2>/dev/null | grep -w "^${str_version}" | awk '{print $3}')
@@ -37,6 +240,17 @@ function read_config(){
 	ip_blacklist_path="/usr/bin/watchtower/api/ip_blacklist"
 	[ ! -z "$oui_dir" ] && [ "$oui_dir" -eq "1" ] && oui_base="${dir}oui_base.txt" || oui_base="/usr/bin/watchtower/oui_base.txt"
 	debuglevel=`echo "$debuglevel"` && [ -z "$debuglevel" ] && logfile="/dev/null" || logfile="${dir}watchtower.log"
+	[ "$macmechanism" = "" ] && { watchtower_whitelist=""; watchtower_blacklist=""; watchtower_interface=""; }
+	case "$macmechanism" in
+		allow) watchtower_blacklist=""; watchtower_interface="" ;;
+		block) watchtower_whitelist=""; watchtower_interface="" ;;
+		interface) watchtower_whitelist=""; watchtower_blacklist="" ;;
+	esac
+	case "$macmechanism2" in
+		MAC_online) MAC_offline_list="" ;;
+		MAC_offline) MAC_online_list="" ;;
+		"") MAC_online_list=""; MAC_offline_list="" ;;
+	esac
 	watchtower_blacklist=`echo "$watchtower_blacklist"|sed 's/ /\n/g'` 2>/dev/null
 	watchtower_whitelist=`echo "$watchtower_whitelist"|sed 's/ /\n/g'` 2>/dev/null
 	device_aliases=`echo "$device_aliases"|sed 's/ /\n/g'|sed 's/-/ /'` 2>/dev/null
@@ -50,11 +264,14 @@ function read_config(){
 	[ -z "$watchtower_ipv4" ] && watchtower_ipv4=0
 	[ -z "$watchtower_ipv6" ] && watchtower_ipv6=0
 	[ "$iw_version" ] && wlan_interface=`iw dev|grep Interface|awk '{print $2}'` >/dev/null 2>&1
+	LAN_DEVS=$(_get_lan_devs)
 	[ -z "$up_timeout" ] || [ "$up_timeout" -eq "0" ] && up_timeout="2"
 	[ -z "$down_timeout" ] || [ "$down_timeout" -eq "0" ] && down_timeout="20";down_timeout=`expr ${down_timeout} / 2 + 1`
 	[ -z "$timeout_retry_count" ] && timeout_retry_count="2";[ "$timeout_retry_count" -eq "0" ] && timeout_retry_count="1"
 	[ ! -z "$bark_token" ] && [ -z "$bark_srv" ] && bark_srv="https://api.day.app"
 	[ ! -z "$pushdeer_key" ] && [ -z "$pushdeer_srv" ] && pushdeer_srv="https://api2.pushdeer.com"
+	[ -z "$ntfy_server" ] && ntfy_server="https://ntfy.sh"
+	[ -z "$smtp_port" ] && smtp_port="465" 
 	
 	[ -z "$jsonpath" ] || [ ! -f "$jsonpath" ] && jsonpath="/usr/bin/watchtower/api/dingding.json"
 
@@ -74,8 +291,14 @@ function read_config(){
 	font_end2=`/usr/bin/jq -r '.font_end2' ${jsonpath}`
 	percentsym=`/usr/bin/jq -r '.percentsym' ${jsonpath}`
 	boldstar=`/usr/bin/jq -r '.boldstar' ${jsonpath}`
-	table_tab=`/usr/bin/jq -r '.tabletab' ${jsonpath}`
-	( echo "$lite_enable"|grep -q "content" ) && str_title_start="" && str_title_end="" && str_splitline="" && str_linefeed="" && str_tab=""
+	table_tab=`/usr/bin/jq -r '.table_tab // "|"' ${jsonpath}`
+	bold_start="$boldstar"
+	[ "$boldstar" = "<b>" ] && bold_end="</b>" || bold_end="$boldstar"
+	code_start=`/usr/bin/jq -r '.codewrap // ""' ${jsonpath}`
+	[ "$code_start" = "<code>" ] && code_end="</code>" || code_end="$code_start"
+	quote_start=`/usr/bin/jq -r '.quotestart // ""' ${jsonpath}`
+	quote_end=`/usr/bin/jq -r '.quoteend // ""' ${jsonpath}`
+	parse_mode=`/usr/bin/jq -r '.type.parse_mode // ""' ${jsonpath}`
 }
 	
 	
@@ -99,44 +322,149 @@ function watchtower_init(){
 	fi
 	[ -z "$ip_version" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Cannot get dependency iputils-arping version, please check if the plugin is running correctly" >> ${logfile}
 	[ -z "$cu_version" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Cannot get dependency curl version, please check if the plugin is running correctly" >> ${logfile}
-	[ -z "${api_url}${dd_webhook}${pp_token}${we_webhook}${fs_webhook}${bark_token}${pushdeer_key}${tg_token}${slack_webhook}${mattermost_webhook}${discord_webhook}${ntfy_topic}" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Please enter correct Token/Webhook " >> ${logfile} && return 1
+	[ -z "${api_url}${dd_webhook}${pp_token}${we_webhook}${fs_webhook}${bark_token}${pushdeer_key}${tg_token}${slack_webhook}${mattermost_webhook}${discord_webhook}${ntfy_topic}${smtp_to}" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Please enter correct Token/Webhook " >> ${logfile} && return 1
 	local interfacelist=`getinterfacelist` && [ -z "$interfacelist" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Cannot get interface info correctly, please check if the plugin is running correctly" >> ${logfile}
 	return 0
 }
 
 # 推送
 function diy_send(){
-	( ! echo "$lite_enable"|grep -q "content" ) && ( ! echo "$lite_enable"|grep -q "nowtime" ) && local nowtime=`date "+%Y-%m-%d %H:%M:%S"`
-	local diyurl=`/usr/bin/jq -r .url ${3}` && local diyurl=`eval echo ${diyurl}`
-	local type=`/usr/bin/jq -r '.type' ${3}` && local type=`eval echo ${type}`
-	local data=`/usr/bin/jq -r '.data' ${3}` && local data=`eval echo ${data}`
-	local content_type=`/usr/bin/jq -r '.content_type' ${3}`
-	/usr/bin/jq ".type + $type" ${jsonpath} > ${tempjsonpath}
-	/usr/bin/jq -r '.[]' ${tempjsonpath}|grep -w "null" && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Parameter value error, please check settings  `/usr/bin/jq -r '.' ${tempjsonpath}|grep "null"`" >> ${logfile} && return 1
-	[ -f ${tempjsonpath} ] && local logrow=$(grep -c "" ${tempjsonpath}) || local logrow="0"
-	[ $logrow -eq "0" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] JSON file generation failed, please check file format" >> ${logfile} && return 1
-	/usr/bin/jq -r '.[]' ${tempjsonpath}|grep "null" && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Parameter variable generation failed, please check settings `/usr/bin/jq -r '.' ${tempjsonpath}|grep "null"`" >> ${logfile}
-	
+	local nowtime=$(date "+%Y-%m-%d %H:%M:%S")
+	local tpl="${3:-$jsonpath}"
+	[ ! -f "$tpl" ] && _log "[Error] Push template not found: ${tpl}" && return 1
+
+	# SMTP direct send via curl
+	if echo "$tpl" | grep -q "smtp\.json$"; then
+		if [ -z "$smtp_server" ] || [ -z "$smtp_from" ] || [ -z "$smtp_to" ]; then
+			_log "[Error] SMTP settings incomplete (server/from/to required)"
+			return 1
+		fi
+		local scheme="smtp"
+		[ "$smtp_port" = "465" ] || [ "$smtp_tls" = "1" ] && scheme="smtps"
+		local smtp_url="${scheme}://${smtp_server}:${smtp_port}"
+		local body_fmt=$(printf "%b" "${2}")
+		local mail_file="${dir}smtp_mail.txt"
+		printf "From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s\r\n" \
+			"$smtp_from" "$smtp_to" "$1" "$body_fmt" > "$mail_file"
+		local smtp_resp smtp_rc
+		if [ -n "$smtp_user" ]; then
+			smtp_resp=$(curl -sS --connect-timeout 10 --max-time 20 --ssl-reqd --url "$smtp_url" \
+				--mail-from "$smtp_from" --mail-rcpt "$smtp_to" --user "${smtp_user}:${smtp_pass}" \
+				-T "$mail_file" 2>&1)
+		else
+			smtp_resp=$(curl -sS --connect-timeout 10 --max-time 20 --url "$smtp_url" \
+				--mail-from "$smtp_from" --mail-rcpt "$smtp_to" -T "$mail_file" 2>&1)
+		fi
+		smtp_rc=$?
+		rm -f "$mail_file"
+		if [ "$smtp_rc" -ne 0 ]; then
+			_log "[Error] SMTP send failed (rc=${smtp_rc}): ${smtp_resp}"
+			return 1
+		fi
+		return 0
+	fi
+
+	local raw_url content_type data_tpl
+	raw_url=$(/usr/bin/jq -r '.url // ""' "$tpl")
+	content_type=$(/usr/bin/jq -r '.content_type // "Content-Type: application/json"' "$tpl")
+	data_tpl=$(/usr/bin/jq -r '.data // "@${tempjsonpath}"' "$tpl")
+
+	# Resolve URL safely without eval
+	local diyurl="$raw_url"
+	if [ "$tpl" = "/usr/bin/watchtower/api/diy.json" ] && [ -n "$api_url" ]; then
+		diyurl="$api_url"
+	fi
+	local _msg_title="$1"
+	local _msg_body="$2"
+	while :; do
+		case "$_msg_body" in
+			\\n*) _msg_body="${_msg_body#\\n}" ;;
+			*) break ;;
+		esac
+	done
+	[ "$parse_mode" = "HTML" ] && _msg_title=$(_esc "$_msg_title")
+	case "$tpl" in
+		*/discord.json)
+			[ "${#_msg_body}" -gt 1800 ] && _msg_body=$(_truncate_body "$_msg_body" 1800 "$parse_mode")
+			;;
+		*/telegram.json)
+			[ "${#_msg_body}" -gt 3600 ] && _msg_body=$(_truncate_body "$_msg_body" 3600 "$parse_mode")
+			;;
+	esac
+
+	diyurl=$(WT_V_tg_token="$tg_token" WT_V_discord_webhook="$discord_webhook" WT_V_ntfy_server="${ntfy_server%/}" \
+		WT_V_slack_webhook="$slack_webhook" WT_V_mattermost_webhook="$mattermost_webhook" WT_V_dd_webhook="$dd_webhook" \
+		WT_V_we_webhook="$we_webhook" WT_V_fs_webhook="$fs_webhook" WT_V_bark_srv="${bark_srv%/}" \
+		WT_V_pushdeer_srv="${pushdeer_srv%/}" WT_V_api_url="$api_url" \
+		/usr/bin/jq -rn --arg u "$diyurl" '
+			reduce (env | to_entries[] | select(.key | startswith("WT_V_"))) as $kv ($u;
+				split("${" + ($kv.key | ltrimstr("WT_V_")) + "}") | join($kv.value)
+			)
+		')
+
+	if [ -z "$diyurl" ] || echo "$diyurl" | grep -qE '\$\{[a-zA-Z0-9_]+\}'; then
+		_log "[Error] Push URL invalid or missing credential: ${diyurl}"
+		return 1
+	fi
+
+	# Render .type JSON safely with jq (no shell eval, auto-escapes quotes/newlines)
+	WT_P_1="$_msg_title" WT_P_2="$_msg_body" WT_P_nowtime="$nowtime" \
+	WT_P_device_name="$device_name" WT_P_tg_chatid="$tg_chatid" \
+	WT_P_ntfy_topic="$ntfy_topic" WT_P_bark_token="$bark_token" \
+	WT_P_bark_icon="$bark_icon" WT_P_bark_level="$bark_level" WT_P_bark_sound="$bark_sound" \
+	WT_P_pushdeer_key="$pushdeer_key" WT_P_pp_token="$pp_token" \
+	WT_P_pp_channel="$pp_channel" WT_P_pp_webhook="$pp_webhook" WT_P_pp_topic="$pp_topic" \
+	/usr/bin/jq '
+		def subst:
+			reduce (env | to_entries[] | select(.key | startswith("WT_P_"))) as $kv (.;
+				split("${" + ($kv.key | ltrimstr("WT_P_")) + "}") | join($kv.value)
+			)
+			| split("\\n") | join("\n");
+		.type | walk(if type == "string" then subst else . end)
+		| if has("icon") and (.icon == "") then del(.icon) else . end
+		| if has("level") and (.level == "") then del(.level) else . end
+		| if has("sound") and (.sound == "") then del(.sound) else . end
+		| if has("group") and (.group == "") then del(.group) else . end
+		| if has("channel") and (.channel == "") then del(.channel) else . end
+		| if has("webhook") and (.webhook == "") then del(.webhook) else . end
+		| if has("topic") and (.topic == "") then del(.topic) else . end
+	' "$tpl" > "${tempjsonpath}"
+
+	if [ ! -s "${tempjsonpath}" ]; then
+		_log "[Error] JSON payload generation failed"
+		return 1
+	fi
+
+	local send_data="@${tempjsonpath}"
+	[ "$data_tpl" != "@\${tempjsonpath}" ] && send_data=$(cat "${tempjsonpath}")
+
 	local resp http_code body curl_rc
-	resp=$(curl -sS --connect-timeout 8 --max-time 15 -w "\n%{http_code}" -X POST -H "$content_type" -d "${data}" "${diyurl}" 2>&1)
+	resp=$(curl -sS --connect-timeout 8 --max-time 15 -w "\n%{http_code}" -X POST -H "$content_type" -d "${send_data}" "${diyurl}" 2>&1)
 	curl_rc=$?
 	http_code=$(echo "$resp" | tail -n1)
 	body=$(echo "$resp" | sed '$d')
 	if [ "$curl_rc" -ne 0 ]; then
-		echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Push curl failed (rc=${curl_rc}): ${resp}" >> ${logfile}
+		_log "[Error] Push curl failed (rc=${curl_rc}): ${resp}"
 		return 1
 	fi
 	if [ -z "$http_code" ] || [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
-		echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Push HTTP ${http_code}: ${body}" >> ${logfile}
+		_log "[Error] Push HTTP ${http_code}: ${body}"
 		return 1
 	fi
-	if echo "$body" | grep -q '"ok":false'; then
-		echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Push API rejected: ${body}" >> ${logfile}
+	if echo "$body" | grep -qE '"ok"[[:space:]]*:[[:space:]]*false'; then
+		_log "[Error] Telegram API rejected: ${body}"
+		return 1
+	fi
+	if echo "$body" | grep -qE '"errcode"[[:space:]]*:[[:space:]]*[1-9][0-9]*'; then
+		_log "[Error] IM webhook rejected: ${body}"
+		return 1
+	fi
+	if echo "$body" | grep -qE '"(code|StatusCode)"[[:space:]]*:[[:space:]]*[1-9][0-9]*' && ! echo "$body" | grep -qE '"code"[[:space:]]*:[[:space:]]*200'; then
+		_log "[Error] Push API rejected: ${body}"
 		return 1
 	fi
 	return 0
 }
-
 # 下载设备MAC厂商信息
 function down_oui(){
 	[ -f ${oui_base} ] && local logrow=$(grep -c "" ${oui_base}) || local logrow="0"
@@ -203,7 +531,7 @@ function getip(){
 			local urlv6_number=`echo "$ipv6_urllist"|wc -l`
 			local ipv6_URL=`echo "$ipv6_urllist"| sed -n "$(rand 1 $urlv6_number)p"|sed -e 's/\r//g'`
 			[ ! -z "$ipv6_interface" ] && local hostIPv6=$(curl -k -s -6 --interface ${ipv6_interface} -m 5 ${ipv6_URL}) || local hostIPv6=$(curl -k -s -6 -m 5 ${ipv6_URL})
-			echo $hostIPv6|grep -oE '([\da-fA-F0-9]{1,4}(:{1,2})){1,15}[\da-fA-F0-9]{1,4}'|head -n1
+			echo $hostIPv6|grep -oE '([0-9a-fA-F]{1,4}(:{1,2})){1,15}[0-9a-fA-F]{1,4}'|head -n1
 		}
 		local hostIPv6=`get_hostipv6`
 		[ -z "$hostIPv6" ] && local hostIPv6=`get_hostipv6`
@@ -214,8 +542,22 @@ function getip(){
 
 # 获取接口信息
 function getinterfacelist(){
-	[ `ubus list|grep -w -i "network.interface.wan"|wc -l` -ge "1" ] && ubus call network.interface.wan status && return
-	[ `ubus list|grep -i "network.interface."|grep -v "loopback"|grep -v "wan6"|wc -l` -eq "1" ] && ubus call `ubus list|grep "network.interface."|grep -v "loopback"` status && return
+	local st
+	if ubus list 2>/dev/null | grep -qx "network.interface.wan"; then
+		st=$(ubus call network.interface.wan status 2>/dev/null)
+		if echo "$st" | grep -q "\"ipv4-address\""; then
+			echo "$st"
+			return
+		fi
+	fi
+	for _ifc in $(ubus list 2>/dev/null | grep "^network.interface." | grep -vE "loopback|\.lan$|wan6"); do
+		st=$(ubus call "$_ifc" status 2>/dev/null)
+		if echo "$st" | grep -q "\"up\": true" && echo "$st" | grep -q "\"ipv4-address\""; then
+			echo "$st"
+			return
+		fi
+	done
+	[ -n "$st" ] && echo "$st"
 }
 
 # 获取接口在线时间
@@ -225,62 +567,78 @@ function getinterfaceuptime(){
 
 # 查询 mac 地址
 function getmac(){
-	( echo "$tmp_mac"|grep -q "unknown" ) && unset tmp_mac # 为unknown时重新读取
-	[ -f "${dir}ipAddress" ] && [ -z "$tmp_mac" ] && local tmp_mac=`cat ${dir}ipAddress|grep -w ${1}|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
-	[ -f "${dir}tmp_downlist" ] && [ -z "$tmp_mac" ] && local tmp_mac=`cat ${dir}tmp_downlist|grep -w ${1}|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
-	[ -f "/var/dhcp.leases" ] && [ -z "$tmp_mac" ] && local tmp_mac=`cat /var/dhcp.leases|grep -w ${1}|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
-	[ -z "$tmp_mac" ] && local tmp_mac=`cat /proc/net/arp|grep "0x2\|0x6"|grep -w ${1}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1`
-	[ -z "$tmp_mac" ] && local tmp_mac="unknown"
+	local tmp_mac=""
+	[ -f "${dir}ipAddress" ] && tmp_mac=$(awk -v ip="$1" '$1 == ip {print $2; exit}' "${dir}ipAddress")
+	[ -z "$tmp_mac" ] && [ -f "${dir}tmp_downlist" ] && tmp_mac=$(awk -v ip="$1" '$1 == ip {print $2; exit}' "${dir}tmp_downlist")
+	[ -z "$tmp_mac" ] && [ -f "/var/dhcp.leases" ] && tmp_mac=$(awk -v ip="$1" '$3 == ip {print $2; exit}' /var/dhcp.leases)
+	[ -z "$tmp_mac" ] && tmp_mac=$(awk -v ip="$1" '$1 == ip && ($3 == "0x2" || $3 == "0x6") {print $4; exit}' /proc/net/arp)
+	[ -z "$tmp_mac" ] && tmp_mac="unknown"
 	echo "$tmp_mac"
 }
 
 # 查询主机名
 function getname(){
-	[ -z "$tmp_name" ] && local tmp_name=`echo "$device_aliases"|grep -i $2|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
-	[ -f "${dir}ipAddress" ] && [ -z "$tmp_name" ] && local tmp_name=`cat ${dir}ipAddress|grep -w ${1}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1`
-	[ -f "${dir}tmp_downlist" ] && [ -z "$tmp_name" ] && local tmp_name=`cat ${dir}tmp_downlist|grep -w ${1}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1`
-	( ! echo "$tmp_name"|grep -q -w "unknown\|*" ) && [ ! -z "$tmp_name" ] && echo "$tmp_name" && return || unset tmp_name # 为unknown时重新读取
-	[ -f "/var/dhcp.leases" ] && [ -z "$tmp_name" ] && local tmp_name=`cat /var/dhcp.leases|grep -w ${1}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1`
-	( ! echo "$tmp_name"|grep -q -w "unknown\|*" ) && [ ! -z "$tmp_name" ] && echo "$tmp_name" && return || unset tmp_name # 为unknown时重新读取
-	[ -z "$dhcp_config" ] && dhcp_config=`uci show dhcp|grep "ip\|mac\|name"`
+	local tmp_name="" mac_l=$(printf "%s" "$2" | tr 'A-Z' 'a-z')
+	[ -n "$device_aliases" ] && [ -n "$mac_l" ] && [ "$mac_l" != "unknown" ] && tmp_name=$(echo "$device_aliases" | awk -v m="$mac_l" 'tolower($1) == m {print $2; exit}')
+	[ -z "$tmp_name" ] && [ -f "${dir}ipAddress" ] && tmp_name=$(awk -v ip="$1" '$1 == ip {print $3; exit}' "${dir}ipAddress")
+	[ -z "$tmp_name" ] && [ -f "${dir}tmp_downlist" ] && tmp_name=$(awk -v ip="$1" '$1 == ip {print $3; exit}' "${dir}tmp_downlist")
+	[ -n "$tmp_name" ] && [ "$tmp_name" != "unknown" ] && [ "$tmp_name" != "*" ] && echo "$tmp_name" && return
+	tmp_name=""
+	[ -f "/var/dhcp.leases" ] && tmp_name=$(awk -v ip="$1" '$3 == ip {print $4; exit}' /var/dhcp.leases)
+	[ -n "$tmp_name" ] && [ "$tmp_name" != "unknown" ] && [ "$tmp_name" != "*" ] && echo "$tmp_name" && return
+	tmp_name=""
+	[ -z "$dhcp_config" ] && dhcp_config=$(uci show dhcp 2>/dev/null | grep "ip\|mac\|name")
 	for dhcp_config_str in "host" "domain"; do
-		local dhcp_ip_n=`echo "$dhcp_config"|grep -w ^dhcp.@${dhcp_config_str}.*ip=.${1}|sed -nr 's#^dhcp.(.*).ip.*#\1#gp'` 2>/dev/null
-		[ ! -z "$dhcp_ip_n" ] && [ -z "$tmp_name" ] && local tmp_name=`uci get dhcp.${dhcp_ip_n}.name` 2>/dev/null
-		local dhcp_mac_n=`echo "$dhcp_config"|grep -i ^dhcp.@${dhcp_config_str}.*mac=.${2}|sed -nr 's#^dhcp.(.*).mac.*#\1#gp'` 2>/dev/null
-		[ ! -z "$dhcp_mac_n" ] && [ -z "$tmp_name" ] && local tmp_name=`uci get dhcp.${dhcp_ip_n}.name` 2>/dev/null
-		[ ! -z "$tmp_name" ] && break
+		local dhcp_ip_n=$(echo "$dhcp_config" | grep -w "^dhcp\.@${dhcp_config_str}.*ip=.${1}" | sed -nr 's#^dhcp\.(.*)\.ip.*#\1#gp' 2>/dev/null)
+		[ -n "$dhcp_ip_n" ] && [ -z "$tmp_name" ] && tmp_name=$(uci -q get "dhcp.${dhcp_ip_n}.name")
+		local dhcp_mac_n=$(echo "$dhcp_config" | grep -i "^dhcp\.@${dhcp_config_str}.*mac=.${2}" | sed -nr 's#^dhcp\.(.*)\.mac.*#\1#gp' 2>/dev/null)
+		[ -n "$dhcp_mac_n" ] && [ -z "$tmp_name" ] && tmp_name=$(uci -q get "dhcp.${dhcp_mac_n}.name")
+		[ -n "$tmp_name" ] && break
 	done
-	( ! echo "$tmp_name"|grep -q -w "unknown\|*" ) && [ ! -z "$tmp_name" ] && echo "$tmp_name" && return || unset tmp_name # 为unknown时重新读取
-	[ -f "$oui_base" ] && local tmp_name=$(cat $oui_base|grep -i $(echo "$2"|cut -c 1,2,4,5,7,8)|sed -nr 's#^.*16)..(.*)#\1#gp'|sed 's/ /_/g')
-	[ ! -z "$oui_data" ] && [ "$oui_data" -eq "4" ] && local tmp_name=$(curl -sS --connect-timeout 5 --max-time 10 "https://standards-oui.ieee.org/oui/oui.txt"|grep -i $(echo "$2"|cut -c 1,2,4,5,7,8)|sed -nr 's#^.*16)..(.*)#\1#gp'|sed 's/ /_/g')
-	[ -z "$tmp_name" ] && local tmp_name="unknown"
+	[ -n "$tmp_name" ] && [ "$tmp_name" != "unknown" ] && [ "$tmp_name" != "*" ] && echo "$tmp_name" && return
+	tmp_name=""
+	[ -f "$oui_base" ] && [ "$mac_l" != "unknown" ] && tmp_name=$(cat "$oui_base" | grep -i "$(echo "$2"|cut -c 1,2,4,5,7,8)" | sed -nr 's#^.*16\)\t+(.*)#\1#gp' | head -n1 | sed 's/ /_/g')
+	[ -z "$tmp_name" ] && [ ! -z "$oui_data" ] && [ "$oui_data" -eq "4" ] && [ "$mac_l" != "unknown" ] && tmp_name=$(curl -sS --connect-timeout 5 --max-time 10 "https://standards-oui.ieee.org/oui/oui.txt" | grep -i "$(echo "$2"|cut -c 1,2,4,5,7,8)" | sed -nr 's#^.*16\)\t+(.*)#\1#gp' | head -n1 | sed 's/ /_/g')
+	[ -z "$tmp_name" ] && tmp_name="unknown"
 	echo "$tmp_name"
 }
 
 # 查询设备接口
 function getinterface(){
-	[ -f "${dir}ipAddress" ] && local ip_interface=`cat ${dir}ipAddress|grep -w ${1}|awk '{print $5}'|grep -v "^$"|sort -u|head -n1`
-	[ -f "${dir}tmp_downlist" ] && [ -z "$ip_interface" ] && local ip_interface=`cat ${dir}tmp_downlist|grep -w ${1}|awk '{print $5}'|grep -v "^$"|sort -u|head -n1`
-	if [ -z "$ip_interface" ] && [ ! -z "$wlan_interface" ]; then
-		for interface in $wlan_interface; do
-			local ip_interface=`iw dev $interface station dump 2>/dev/null|grep Station|grep -i -w ${1}|sed -nr 's#^.*on (.*))#\1#gp'` >/dev/null 2>&1
-			[ ! -z "$ip_interface" ] && echo "$ip_interface" && return
+	local mac_l=$(printf "%s" "$1" | tr 'A-Z' 'a-z') ip_interface=""
+	if [ -n "$wlan_interface" ] && [ -n "$mac_l" ] && [ "$mac_l" != "unknown" ]; then
+		for iface in $wlan_interface; do
+			if iw dev "$iface" station dump 2>/dev/null | grep -qiw "$mac_l"; then
+				echo "$iface"
+				return
+			fi
 		done
 	fi
-	[ -z "$ip_interface" ] && local ip_interface=`cat /proc/net/arp|grep "0x2\|0x6"|grep -i -w ${1}|awk '{print $6}'|grep -v "^$"|sort -u|head -n1`
+	[ -n "$mac_l" ] && [ "$mac_l" != "unknown" ] && ip_interface=$(awk -v m="$mac_l" '($3 == "0x2" || $3 == "0x6") && tolower($4) == m {print $6; exit}' /proc/net/arp)
+	[ -z "$ip_interface" ] && [ -n "$mac_l" ] && [ "$mac_l" != "unknown" ] && [ -f "${dir}ipAddress" ] && ip_interface=$(awk -v m="$mac_l" 'tolower($2) == m {print $5; exit}' "${dir}ipAddress")
+	[ -z "$ip_interface" ] && [ -n "$mac_l" ] && [ "$mac_l" != "unknown" ] && [ -f "${dir}tmp_downlist" ] && ip_interface=$(awk -v m="$mac_l" 'tolower($2) == m {print $5; exit}' "${dir}tmp_downlist")
+	[ -z "$ip_interface" ] && ip_interface="${LAN_DEVS%% *}"
 	echo "$ip_interface"
 }
 
 # ping
 function getping(){
-	[ "$iw_version" ] && local wlan_online=`iw dev ${ip_interface} station dump|grep -i -w ${ip_mac}|grep Station` >/dev/null 2>&1
-	[ "$wlan_online" ] && return 0
-	for i in `seq 1 ${3}`; do
-		( ! echo "$ip_ms"|grep -q "ms" ) && local ip_ms=$( arping -I `cat /proc/net/arp|grep -w ${1}|awk '{print $6}'|grep -v "^$"|sort -u|head -n1` -c 20 -f -w ${2} $1 ) 2>/dev/null
-		( ! echo "$ip_ms"|grep -q "ms" ) && local ip_ms=`ping -c 5 -w ${2} ${1}|grep -v '100% packet loss'` 2>/dev/null
-		( ! echo "$ip_ms"|grep -q "ms" ) && sleep 1
+	[ -n "$iw_version" ] && [ -n "$wlan_interface" ] && _get_wifi_uptime "$ip_mac" >/dev/null && return 0
+	if command -v ip >/dev/null 2>&1; then
+		local nstate=$(ip -4 neigh show "$1" 2>/dev/null | awk '{print $NF; exit}')
+		if [ "$nstate" = "REACHABLE" ] || [ "$nstate" = "DELAY" ]; then
+			return 0
+		fi
+	fi
+	local arp_if=$(awk -v ip="$1" '$1 == ip {print $6; exit}' /proc/net/arp 2>/dev/null)
+	[ -z "$arp_if" ] && arp_if="${LAN_DEVS%% *}"
+	local i
+	for i in $(seq 1 "${3}"); do
+		[ -n "$arp_if" ] && arping -I "$arp_if" -c 5 -f -w "${2}" "$1" >/dev/null 2>&1 && return 0
+		ping -c 3 -W 1 -w "${2}" "$1" >/dev/null 2>&1 && return 0
+		sleep 1
 	done
-	( echo "$ip_ms"|grep -q "ms" )
+	return 1
 }
 
 # CPU 占用率
@@ -362,18 +720,20 @@ function get_client_usage(){
 				local ip_name=`getname ${ip} ${mac}`
 				local tmp_usage=$(bytes_for_humans $(expr `usage get ${mac} bytes` - ${get_client_usage_bytes}))
 				local time_up=`cat ${dir}ipAddress|grep -w ${ip}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1`
-				local ip_total=`usage get $mac` && [ ! -z "$ip_total" ] && local ip_total="${str_linefeed}${str_tab}${MSG_TOTAL_TRAFFIC}: ${str_space}${str_space}${str_space}${str_space}${ip_total}"
+				local ip_total=$(usage get $mac);[ -n "$ip_total" ] && local ip_total="${str_linefeed}• ${MSG_TOTAL_TRAFFIC}：${code_start}${ip_total}${code_end}"
 				local time1=`date +%s`
 				local time1=$(time_for_humans `expr ${time1} - ${time_up}`)
+				local _ename=$(_esc "$ip_name")
+				local _tcard="${str_title_start}📶 ${MSG_DEVICE_TRAFFIC_ABNORMAL}${str_title_end}${str_linefeed}• ${MSG_CLIENT_NAME}：${bold_start}${_ename}${bold_end}${str_linefeed}• ${MSG_CLIENT_IP}：${code_start}${ip}${code_end}${str_linefeed}• ${MSG_CLIENT_MAC}：${code_start}${mac}${code_end}${ip_total}${str_linefeed}• ${MSG_MIN_TRAFFIC}：${code_start}${tmp_usage}${code_end}${str_linefeed}• ${MSG_ONLINE_TIME}：${code_start}${time1}${code_end}"
 				if [ -z "$title" ]; then
-					title="${ip_name} ${MSG_TRAFFIC_ABNORMAL}"
-					content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_DEVICE_TRAFFIC_ABNORMAL}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${mac}$ip_total${str_linefeed}${str_tab}${MSG_MIN_TRAFFIC}: ${str_space}${str_space}${tmp_usage}${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
-				elif ( echo "$title"|grep -q "${MSG_TRAFFIC_ABNORMAL}" ); then
-					title="${ip_name} ${title}"
-					content="${content}${str_splitline}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${mac}$ip_total${str_linefeed}${str_tab}${MSG_MIN_TRAFFIC}: ${str_space}${str_space}${str_space}${tmp_usage}${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
+					title="📶 ${MSG_TRAFFIC_ABNORMAL}：${_ename}"
+					_append_sec "$_tcard"
+				elif echo "$title" | grep -q "${MSG_TRAFFIC_ABNORMAL}"; then
+					title="📶 多设备流量异常"
+					_append_sec "$_tcard"
 				else
-					title="${MSG_DEVICE_STATUS_CHANGE}"
-					content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_DEVICE_TRAFFIC_ABNORMAL}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${mac}$ip_total${str_linefeed}${str_tab}${MSG_MIN_TRAFFIC}: ${str_space}${str_space}${str_space}${tmp_usage}${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
+					title="📡 ${MSG_DEVICE_STATUS_CHANGE}"
+					_append_sec "$_tcard"
 				fi
 			fi
 		done
@@ -409,28 +769,37 @@ function time_for_humans {
 
 # 计算字符真实长度
 function length_str {
-	[ ! "$1" ] && return
-	local length_zh=`echo "$1"|awk '{print gensub(/[\u4e00-\u9FA5A-Za-z0-9_]/,"","g",$0)}'|awk -F "" '{print NF}'`
-	local length_en=`echo "$1"|awk '{print gensub(/[^\u4e00-\u9FA5A-Za-z0-9_]/,"","g",$0)}'|awk -F "" '{print NF}'`
-	echo `expr $length_zh / 3 \* 2 + $length_en`
+	[ -z "$1" ] && echo 0 && return
+	printf "%s" "$1" | awk '{
+		w = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			w += (c ~ /^[ -~]$/) ? 1 : 2
+		}
+		print w
+	}'
 }
 
 # 截取字符，避免中文乱码
 function cut_str {
-	[ ! "$1" ] && return
-	[ ! "$2" ] && return
-	[ `length_str $1` -le "$2" ] && echo "$1" && return
-	local temp_length=$2
-	while [ $(length_str `echo "$1"|cut -c -$temp_length`) -lt "$2" ]; do
-		temp_length=`expr $temp_length + 1`
-	done
-	while [ $(printf "%d" \'`echo "$1"|cut -c $temp_length`) -ge "128" ] && [ $(printf "%d" \'`echo "$1"|cut -c $temp_length`) -lt "224" ]; do
-		temp_length=`expr $temp_length + 1`
-	done
-	temp_length=`expr $temp_length - 1`
-	echo $(echo "$1"|cut -c -$temp_length)"..."
+	[ -z "$1" ] && return
+	[ -z "$2" ] && echo "$1" && return
+	printf "%s" "$1" | awk -v max="$2" '{
+		w = 0
+		n = length($0)
+		for (i = 1; i <= n; i++) {
+			c = substr($0, i, 1)
+			cw = (c ~ /^[ -~]$/) ? 1 : 2
+			if (w + cw > max) {
+				print substr($0, 1, i - 1) "..."
+				exit
+			}
+			w += cw
+		}
+		print $0
+	}'
 }
-
 # 随机数
 function rand(){
     local min=$1
@@ -441,6 +810,44 @@ function rand(){
 
 # 在线设备列表
 function watchtower_first(){
+	if [ -f "${dir}ipAddress" ]; then
+		LockFile lock
+		local _tmp_ip="${dir}ipAddress.clean" _now=$(date +%s)
+		: > "$_tmp_ip"
+		while read -r _cip _cmac _cname _cts _cif; do
+			[ -z "$_cip" ] && continue
+			[ -z "$_cif" ] && _cif=$(getinterface "$_cmac")
+			local _keep_cif=0
+			if [ -z "$LAN_DEVS" ] || _is_lan_dev "$_cif"; then
+				_keep_cif=1
+			else
+				case "$_cif" in
+					*ap*|wlan*|ath*|ra*|wl*) _keep_cif=1 ;;
+				esac
+			fi
+			if [ "$_keep_cif" -eq 1 ]; then
+				local _wsec=$(_get_wifi_uptime "$_cmac")
+				if [ -n "$_wsec" ]; then
+					_cts=$((_now - _wsec))
+				elif [ -z "$_cts" ] || [ "$_cts" -le 0 ] 2>/dev/null; then
+					_cts="$_now"
+				fi
+				local _cmac_l=$(printf "%s" "$_cmac" | tr 'A-Z' 'a-z')
+				if [ ! -f "${dir}online_since" ] || ! awk -v ip="$_cip" -v m="$_cmac_l" '$1 == ip || (m != "" && m != "unknown" && tolower($2) == m) {f=1; exit} END{exit !f}' "${dir}online_since"; then
+					echo "$_cip $_cmac $_cts" >> "${dir}online_since"
+				elif [ -n "$_wsec" ]; then
+					awk -v ip="$_cip" -v m="$_cmac_l" '$1 != ip && !(m != "" && m != "unknown" && tolower($2) == m)' "${dir}online_since" > "${dir}online_since.tmp" 2>/dev/null
+					mv -f "${dir}online_since.tmp" "${dir}online_since" 2>/dev/null
+					echo "$_cip $_cmac $_cts" >> "${dir}online_since"
+				fi
+				echo "$_cip $_cmac $_cname $_cts $_cif" >> "$_tmp_ip"
+			else
+				_del_online_since "$_cip" "$_cmac"
+			fi
+		done < "${dir}ipAddress"
+		mv -f "$_tmp_ip" "${dir}ipAddress"
+		LockFile unlock
+	fi
 	[ -f "${dir}ipAddress" ] && local IPLIST=`cat ${dir}ipAddress|awk '{print $1}'|grep -v "^$"|sort -u`
 	for ip in $IPLIST; do
 		read -u 5
@@ -451,7 +858,7 @@ function watchtower_first(){
 	done
 	wait
 	unset ip IPLIST
-	local IPLIST=`cat /proc/net/arp|grep "0x2\|0x6"|awk '{print $1}'|grep -v "^169.254."|grep -v "^$"|sort -u|grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}'`
+	local IPLIST=$(_scan_lan_ips)
 	for ip in $IPLIST; do
 		read -u 5
 		{
@@ -481,11 +888,9 @@ function watchtower_cron(){
 		crontab -l 2>/dev/null > conf && echo -e "0 0 * * * rm /tmp/watchtower/usage.db >/dev/null 2>&1" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
 		crontab -l 2>/dev/null > conf && echo -e "0 0 * * * rm /tmp/watchtower/usage6.db >/dev/null 2>&1" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
 	fi
-	[ ! -z "$regular_time_2" ] && local regular_time_2=",${regular_time_2}"
-	[ ! -z "$regular_time_3" ] && local regular_time_3=",${regular_time_3}"
 	# 定时发送
-	if [ ! -z "$regular_time" ] || [ ! -z "$regular_time_2" ] || [ ! -z "$regular_time_3" ]; then
-		crontab -l 2>/dev/null > conf && echo -e "0 $regular_time$regular_time_2$regular_time_3 * * * /usr/bin/watchtower/watchtower send &" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
+	if [ -n "$regular_time" ]; then
+		crontab -l 2>/dev/null > conf && echo -e "0 ${regular_time} * * * /usr/bin/watchtower/watchtower send &" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
 	# 间隔发送
 	elif [ ! -z "$interval_time" ]; then
 		crontab -l 2>/dev/null > conf && echo -e "0 */$interval_time * * * /usr/bin/watchtower/watchtower send &" >> conf && crontab conf && rm -f conf >/dev/null 2>&1
@@ -499,7 +904,7 @@ function watchtower_disturb(){
 	if [ `date +%H` -ge $endtime -a $starttime -lt $endtime ] || [ `date +%H` -lt $starttime -a $starttime -lt $endtime ] || [ `date +%H` -lt $starttime -a `date +%H` -ge $endtime -a $starttime -gt $endtime ]; then
 		unset sheep_starttime
 		rm -f ${dir}sheep_usage ${dir}old_sheep_usage  2>/dev/null
-		disturb_text=`/usr/bin/jq -r '._api' ${jsonpath}`
+		disturb_text=""
 		return 0
 	else
 		[ -z "$sheep_starttime" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [DND] Late night, time to rest" >> ${logfile} && sheep_starttime=`date +%s`
@@ -517,14 +922,20 @@ function watchtower_disturb(){
 
 # 文件锁
 function LockFile(){
-	if [ $1 = "lock" ] ;then
-		[ ! -f "${dir}watchtower.lock" ] && > ${dir}watchtower.lock && return
-		while [ -f "${dir}watchtower.lock" ]; do
-			enable_detection 1
+	local ldir="${dir}watchtower.lock.d"
+	if [ "$1" = "lock" ]; then
+		local tries=0
+		while ! mkdir "$ldir" 2>/dev/null; do
+			tries=$((tries + 1))
+			if [ "$tries" -ge 150 ]; then
+				rmdir "$ldir" 2>/dev/null || rm -rf "$ldir" 2>/dev/null
+				tries=0
+			fi
+			sleep 0.1
 		done
-		LockFile lock
+		return 0
 	fi
-	[ $1 = "unlock" ] && rm -f ${dir}watchtower.lock >/dev/null 2>&1
+	[ "$1" = "unlock" ] && rmdir "$ldir" 2>/dev/null
 	return 0
 }
 
@@ -654,10 +1065,10 @@ function rand_geturl(){
 	while [ -z "$check" ] || [ "$check" -ne "200" ]; do
 		local check=`getcheck`
 		if [ ! -z "$check" ] && [ "$check" -eq "200" ]; then
-			[ ! -z "$network_enable" ] && [ "$network_enable" -eq "404" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [Network Status] ${MSG_NETWORK_RESTORED}.." >> ${logfile}
+			[ ! -z "$network_enable" ] && [ "$network_enable" -eq "404" ] && _log "[Network] Network restored"
 			local network_enable="200"
 		else
-			[ -z "$network_enable" ] || [ "$network_enable" -eq "200" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` 【！！！！】${MSG_NETWORK_DOWN} " >> ${logfile}
+			[ -z "$network_enable" ] || [ "$network_enable" -eq "200" ] && _log "[Warn] Network disconnected, pausing checks"
 			local network_enable="404"
 			[ -z "$network_err_time" ] && network_err_time=`date +%s`
 			if [ ! -z "$network_err_event" ] && [ "$((`date +%s`-$network_err_time))" -ge "600" ]; then
@@ -749,35 +1160,34 @@ function ip_changes(){
 		local last_IPv4=$(cat "${dir}ip"|grep IPv4|awk '{print $2}'|grep -v "^$"|sort -u|head -n1)
 		local last_IPv6=$(cat "${dir}ip"|grep IPv6|awk '{print $2}'|grep -v "^$"|sort -u|head -n1)
 		if [ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && [ ! -z "$IPv4" ] && ( ! echo ${IPv4}|grep -w -q ${last_IPv4} ); then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Current IP: ${IPv4}" >> ${logfile}
+			_log "${disturb_text}Current IPv4: ${IPv4}"
 			echo IPv4 $IPv4 > ${dir}ip && echo -e IPv6 $last_IPv6 >> ${dir}ip
-			title="${MSG_IP_CHANGE}"
-			content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_IP_CHANGE}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CUR_IP}: ${IPv4}"
+			title="🌐 ${MSG_IP_CHANGE}"
+			_append_sec "${str_title_start}🌐 ${MSG_IP_CHANGE}${str_title_end}${str_linefeed}• ${MSG_CUR_IP}：${code_start}${IPv4}${code_end}"
 		elif [ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && [ -z "$IPv4" ]; then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Failed to get IPv4 address" >> ${logfile}
+			_log "[Warn] Failed to get IPv4 address"
 		fi
 
 		if [ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && [ ! -z "$IPv6" ] && ( ! echo "$IPv6"|grep -w -q ${last_IPv6} ); then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Current IPv6: ${IPv6}" >> ${logfile}
+			_log "${disturb_text}Current IPv6: ${IPv6}"
 			echo IPv4 $IPv4 > ${dir}ip && echo -e IPv6 $IPv6 >> ${dir}ip
-			[ -z "$title" ] && title="${MSG_IPV6_CHANGE}"
-			[ ! -z "$title" ] && title="${MSG_IP_CHANGE}"
-			content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_IPV6_CHANGE}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CUR_IPV6}: ${IPv6}"
+			[ -z "$title" ] && title="🌐 ${MSG_IPV6_CHANGE}" || title="🌐 ${MSG_IP_CHANGE}"
+			_append_sec "${str_title_start}🌐 ${MSG_IPV6_CHANGE}${str_title_end}${str_linefeed}• ${MSG_CUR_IPV6}：${code_start}${IPv6}${code_end}"
 		elif [ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && [ -z "$IPv6" ]; then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Failed to get IPv6 address" >> ${logfile}
+			_log "[Warn] Failed to get IPv6 address"
 		fi
 
 	else
-		echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Router has restarted!" >> ${logfile}
-		[ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && echo "`date "+%Y-%m-%d %H:%M:%S"`  Current IP:  ${IPv4}" >> ${logfile}
-		[ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && echo "`date "+%Y-%m-%d %H:%M:%S"`  Current IPv6:  ${IPv6}" >> ${logfile}
-		echo IPv4 $IPv4 > ${dir}ip && echo -e IPv6 $IPv6 >> ${dir}ip	
-		title="${MSG_ROUTER_REBOOTED}"
-		content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_ROUTER_REBOOTED}${font_end}${str_title_end}"
-		[ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && content="${content}${str_linefeed}${str_tab}Current IP: ${IPv4}"
-		[ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && content="${content}${str_linefeed}${str_tab}Current IPv6: ${IPv6}"
+		_log "${disturb_text}Router started / IP baseline initialized"
+		[ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && _log "Current IPv4: ${IPv4}"
+		[ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && _log "Current IPv6: ${IPv6}"
+		echo IPv4 $IPv4 > ${dir}ip && echo -e IPv6 $IPv6 >> ${dir}ip
+		title="🔄 ${MSG_ROUTER_REBOOTED}"
+		local sec_rb="${str_title_start}🔄 ${MSG_ROUTER_REBOOTED}${str_title_end}"
+		[ ! -z "$watchtower_ipv4" ] && [ "$watchtower_ipv4" -ne "0" ] && [ -n "$IPv4" ] && sec_rb="${sec_rb}${str_linefeed}• ${MSG_CUR_IP}：${code_start}${IPv4}${code_end}"
+		[ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ] && [ -n "$IPv6" ] && sec_rb="${sec_rb}${str_linefeed}• ${MSG_CUR_IPV6}：${code_start}${IPv6}${code_end}"
+		_append_sec "$sec_rb"
 	fi
-
 	if [ ! -z "$content" ] ;then
 		[ -z "$ddns_enabled" ] && ddns_enabled=$(uci show ddns|grep "enabled"|grep "1")
 		[ -z "$ddns_enabled" ] && ddns_logrow=0 || ddns_logrow=$(echo "$ddns_enabled"|wc -l)
@@ -793,49 +1203,57 @@ function ip_changes(){
 
 # 检测设备上线
 function up(){
-	[ -f ${dir}ipAddress ] && ( cat ${dir}ipAddress|grep -q -w $1 ) && return
-	local ip_mac=`getmac $1`
-	local ip_name=`getname ${1} ${ip_mac}`
-	local ip_interface=`getinterface ${ip_mac}`
-	getping ${1} ${up_timeout} "1";local ping_online=$?
+	[ -f "${dir}ipAddress" ] && awk -v ip="$1" '$1 == ip {f=1; exit} END{exit !f}' "${dir}ipAddress" && return
+	local ip_mac=$(getmac "$1")
+	local ip_name=$(getname "$1" "$ip_mac")
+	local ip_interface=$(getinterface "$ip_mac")
+	[ -z "$ip_interface" ] && ip_interface=$(awk -v ip="$1" '$1 == ip {print $6; exit}' /proc/net/arp 2>/dev/null)
+	[ -z "$ip_interface" ] && ip_interface="${LAN_DEVS%% *}"
+	[ -z "$ip_interface" ] && ip_interface="br-lan"
+	getping "${1}" "${up_timeout}" "1"; local ping_online=$?
 	if [ "$ping_online" -eq "0" ]; then
 		LockFile lock
-		[ ! -z "$watchtower_blacklist" ] && local tmp_mac=`echo "${watchtower_blacklist}"|grep -w -i ${ip_mac}`
-		[ ! -z "$watchtower_whitelist" ] && local tmp_mac=`echo "${watchtower_whitelist}"|grep -w -i ${ip_mac}`
-		if [ ! -z "$tmp_mac" ] && ( cat ${dir}ipAddress|grep -q -w -i ${tmp_mac} ); then
-			usage down $1
-			echo "$1 ${ip_mac} ${ip_name} `date +%s` ${ip_interface}" >> ${dir}ipAddress
+		[ ! -z "$watchtower_blacklist" ] && local tmp_mac=$(echo "${watchtower_blacklist}"|grep -w -i "${ip_mac}")
+		[ ! -z "$watchtower_whitelist" ] && local tmp_mac=$(echo "${watchtower_whitelist}"|grep -w -i "${ip_mac}")
+		if [ ! -z "$tmp_mac" ] && awk -v m="$(printf "%s" "$tmp_mac" | tr A-Z a-z)" 'tolower($2) == m {f=1; exit} END{exit !f}' "${dir}ipAddress" 2>/dev/null; then
+			usage down "$1"
+			echo "$1 ${ip_mac} ${ip_name} $(_get_online_since "$1" "${ip_mac}") ${ip_interface}" >> ${dir}ipAddress
 			LockFile unlock && return
-		elif [ ! -z "$tmp_mac" ] && [ -f "${dir}tmp_downlist" ] && ( cat ${dir}tmp_downip|grep -q -w -i ${tmp_mac} ); then
-			local tmp_downip=`cat ${dir}tmp_downlist|grep -w -i ${tmp_mac}|awk '{print $1}'|grep -v "^$"|sort -u|head -n1`
-			usage down $tmp_downip
-			sed -i "/^${tmp_downip} /d" ${dir}tmp_downlist
+		elif [ ! -z "$tmp_mac" ] && [ -f "${dir}tmp_downlist" ] && grep -qiw "${tmp_mac}" "${dir}tmp_downlist" 2>/dev/null; then
+			local tmp_downip=$(grep -iw "${tmp_mac}" "${dir}tmp_downlist"|awk '{print $1}'|grep -v "^$"|sort -u|head -n1)
+			usage down "$tmp_downip"
+			awk -v ip="$tmp_downip" '$1 != ip' "${dir}tmp_downlist" > "${dir}tmp_downlist.tmp" 2>/dev/null
+			mv -f "${dir}tmp_downlist.tmp" "${dir}tmp_downlist" 2>/dev/null
 			LockFile unlock && return
 		fi
-		[ -f "${dir}tmp_downlist" ] && local tmp_downip=`cat ${dir}tmp_downlist|grep -w ${1}|grep -v "^$"|sort -u|head -n1`
-		if [ ! -z "$tmp_downip" ]; then
-			cat ${dir}tmp_downlist|grep -w ${1}|grep -v "^$"|sort -u|head -n1 >> ${dir}ipAddress
-			sed -i "/^${1} /d" ${dir}tmp_downlist
+		[ -f "${dir}tmp_downlist" ] && local tmp_downrow=$(awk -v ip="$1" '$1 == ip {print; exit}' "${dir}tmp_downlist")
+		if [ -n "$tmp_downrow" ]; then
+			echo "$tmp_downrow" >> "${dir}ipAddress"
+			awk -v ip="$1" '$1 != ip' "${dir}tmp_downlist" > "${dir}tmp_downlist.tmp" 2>/dev/null
+			mv -f "${dir}tmp_downlist.tmp" "${dir}tmp_downlist" 2>/dev/null
 		else
-			usage down $1
-			echo "$1 ${ip_mac} ${ip_name} `date +%s` ${ip_interface}" >> ${dir}ipAddress
+			usage down "$1"
+			echo "$1 ${ip_mac} ${ip_name} $(_get_online_since "$1" "${ip_mac}") ${ip_interface}" >> ${dir}ipAddress
 			blackwhitelist ${ip_mac};local ip_blackwhite=$?
 			[ -f "${dir}send_enable.lock" ] || [ -z "$watchtower_up" ] || [ -z "$ip_blackwhite" ] && LockFile unlock && return
 			[ ! -z "$watchtower_up" ] && [ "$watchtower_up" -ne "1" ] && LockFile unlock && return
 			[ -z "$ip_blackwhite" ] || [ "$ip_blackwhite" -ne "0" ] && LockFile unlock && return
+			_new_device_allowed "${ip_mac}" || { LockFile unlock && return; }
 			[ -f "${dir}title" ] && local title=`cat ${dir}title`
 			[ -f "${dir}content" ] && local content=`cat ${dir}content`
+			local _ename=$(_esc "$ip_name")
+			local _card="${str_title_start}🟢 ${MSG_NEW_DEVICE_CONNECTED}${str_title_end}${str_linefeed}• ${MSG_CLIENT_NAME}：${bold_start}${_ename}${bold_end}${str_linefeed}• ${MSG_CLIENT_IP}：${code_start}${1}${code_end}${str_linefeed}• ${MSG_CLIENT_MAC}：${code_start}${ip_mac}${code_end}${str_linefeed}• ${MSG_NET_INTERFACE}：${code_start}${ip_interface}${code_end}"
 			if [ -z "$title" ]; then
-				local title="$ip_name ${MSG_CONNECTED_TO_ROUTER}"
-				local content="${str_splitline}${str_title_start}${font_green} ${MSG_NEW_DEVICE_CONNECTED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${1}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}${str_linefeed}${str_tab}${MSG_NET_INTERFACE}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_interface}"
-			elif ( echo ${title}|grep -q "${MSG_CONNECTED_TO_ROUTER}" ); then
-				local title="${ip_name} ${title}"
-				local content="${str_splitline}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${1}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}${str_linefeed}${str_tab}${MSG_NET_INTERFACE}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_interface}"
+				local title="🟢 ${MSG_NEW_DEVICE_CONNECTED}：${_ename}"
+				local content="${_card}"
+			elif echo "${title}" | grep -q "${MSG_NEW_DEVICE_CONNECTED}"; then
+				local title="🟢 多台设备上线"
+				local content="${content:+${content}${str_splitline}}${_card}"
 			else
-				local title="${MSG_DEVICE_STATUS_CHANGE}"
-				local content="${str_splitline}${str_title_start}${font_green} ${MSG_NEW_DEVICE_CONNECTED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${1}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}${str_linefeed}${str_tab}${MSG_NET_INTERFACE}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_interface}"
+				local title="📡 ${MSG_DEVICE_STATUS_CHANGE}"
+				local content="${content:+${content}${str_splitline}}${_card}"
 			fi
-			echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}New device ${ip_name} ${1} connected">> ${logfile}
+			_log "${disturb_text}Device connected: ${1} (${ip_mac})"
 			#[ ! -z "$watchtower_blacklist" ] && local title="你偷偷关注的设备上线了"
 			[ ! -z "$title" ] && echo "$title" >${dir}title
 			[ ! -z "$content" ] && echo -n "$content" >>${dir}content
@@ -846,22 +1264,29 @@ function up(){
 
 # 检测设备离线
 function down(){
-	local ip_mac=`getmac $1`
-	local ip_name=`getname ${1} ${ip_mac}`
-	local ip_interface=`getinterface ${ip_mac}`
-	getping ${1} ${down_timeout} ${timeout_retry_count};local ping_online=$?
+	local ip_mac=$(getmac "$1")
+	local ip_name=$(getname "$1" "$ip_mac")
+	local ip_interface=$(getinterface "$ip_mac")
+	[ -z "$ip_interface" ] && ip_interface=$(awk -v ip="$1" '$1 == ip {print $5; exit}' "${dir}ipAddress" 2>/dev/null)
+	[ -z "$ip_interface" ] && ip_interface="${LAN_DEVS%% *}"
+	[ -z "$ip_interface" ] && ip_interface="br-lan"
+	getping "${1}" "${down_timeout}" "${timeout_retry_count}"; local ping_online=$?
 	if [ "$ping_online" -eq "1" ]; then
 		LockFile lock
-		[ ! -f "${dir}send_enable.lock" ] && cat ${dir}ipAddress|grep -w ${1}|grep -v "^$"|sort -u|head -n1 >> ${dir}tmp_downlist
-		sed -i "/^${1} /d" ${dir}ipAddress
+		[ ! -f "${dir}send_enable.lock" ] && awk -v ip="$1" '$1 == ip {print; exit}' "${dir}ipAddress" >> "${dir}tmp_downlist"
+		awk -v ip="$1" '$1 != ip' "${dir}ipAddress" > "${dir}ipAddress.tmp" 2>/dev/null && mv -f "${dir}ipAddress.tmp" "${dir}ipAddress"
+		_del_online_since "$1" "$ip_mac"
 		LockFile unlock
 	else
-		local tmp_name=`cat ${dir}ipAddress|grep -w ${1}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1`
-		if [ "$ip_name" != "$tmp_name" ]; then
+		local row=$(awk -v ip="$1" '$1 == ip {print; exit}' "${dir}ipAddress")
+		local tmp_mac=$(echo "$row" | awk '{print $2}')
+		local tmp_name=$(echo "$row" | awk '{print $3}')
+		local tmp_ts=$(echo "$row" | awk '{print $4}')
+		local tmp_if=$(echo "$row" | awk '{print $5}')
+		if [ "$ip_mac" != "$tmp_mac" ] || [ "$ip_name" != "$tmp_name" ] || [ "$ip_interface" != "$tmp_if" ]; then
 			LockFile lock
-			local tmp_str=$(echo "$1 ${ip_mac} ${ip_name} `cat ${dir}ipAddress|grep -w ${1}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1` ${ip_interface}")
-			sed -i "/^${1} /d" ${dir}ipAddress
-			echo "$tmp_str" >> ${dir}ipAddress
+			awk -v ip="$1" '$1 != ip' "${dir}ipAddress" > "${dir}ipAddress.tmp" 2>/dev/null && mv -f "${dir}ipAddress.tmp" "${dir}ipAddress"
+			echo "$1 ${ip_mac} ${ip_name} ${tmp_ts:-$(date +%s)} ${ip_interface}" >> "${dir}ipAddress"
 			LockFile unlock
 		fi
 	fi
@@ -882,27 +1307,27 @@ function down_send(){
 		[ ! -z "$tmp_mac" ] && ( cat ${dir}ipAddress|grep -q -w -i ${tmp_mac} ) && continue
 		local ip_name=`getname ${ip} ${ip_mac}`
 		local time_up=`cat ${dir}tmp_downlist|grep -w ${ip}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1`
-		local ip_total=`usage get $ip_mac` && [ ! -z "$ip_total" ] && local ip_total="${str_linefeed}${str_tab}${MSG_TOTAL_TRAFFIC}: ${str_space}${str_space}${str_space}${str_space}${ip_total}"
-		local time1=`date +%s`
-		local time1=$(time_for_humans `expr ${time1} - ${time_up}`)
+		local ip_total=$(usage get $ip_mac);[ -n "$ip_total" ] && local ip_total="${str_linefeed}• ${MSG_TOTAL_TRAFFIC}：${code_start}${ip_total}${code_end}"
+		local time1=$(date +%s)
+		local time1=$(time_for_humans $(expr ${time1} - ${time_up}))
+		local _ename=$(_esc "$ip_name")
+		local _dcard="${str_title_start}🔴 ${MSG_DEVICE_DISCONNECTED}${str_title_end}${str_linefeed}• ${MSG_CLIENT_NAME}：${bold_start}${_ename}${bold_end}${str_linefeed}• ${MSG_CLIENT_IP}：${code_start}${ip}${code_end}${str_linefeed}• ${MSG_CLIENT_MAC}：${code_start}${ip_mac}${code_end}${ip_total}${str_linefeed}• ${MSG_ONLINE_TIME}：${code_start}${time1}${code_end}"
 		if [ -z "$title" ]; then
-			title="${ip_name} ${MSG_DISCONNECTED}"
-			content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_DEVICE_DISCONNECTED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}$ip_total${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
-		elif ( echo "$title"|grep -q "${MSG_DISCONNECTED}" ); then
-			title="${ip_name} ${title}"
-			content="${content}${str_splitline}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}$ip_total${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
+			title="🔴 ${MSG_DEVICE_DISCONNECTED}：${_ename}"
+			_append_sec "$_dcard"
+		elif echo "$title" | grep -q "${MSG_DEVICE_DISCONNECTED}"; then
+			title="🔴 多台设备离线"
+			_append_sec "$_dcard"
 		else
-			title="${MSG_DEVICE_STATUS_CHANGE}"
-			content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_DEVICE_DISCONNECTED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CLIENT_NAME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ip_name}${str_linefeed}${str_tab}${MSG_CLIENT_IP}: ${str_space}${str_space}${str_space}${str_space}${ip}${str_linefeed}${str_tab}${MSG_CLIENT_MAC}: ${str_space}${str_space}${str_space}${str_space}${ip_mac}$ip_total${str_linefeed}${str_tab}${MSG_ONLINE_TIME}: ${str_space}${str_space}${str_space}${str_space}${time1}"
+			title="📡 ${MSG_DEVICE_STATUS_CHANGE}"
+			_append_sec "$_dcard"
 		fi
-		echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Device ${ip_name} ${ip} ${MSG_DISCONNECTED} " >> ${logfile}
+		_log "${disturb_text}Device disconnected: ${ip} (${ip_mac})"
 	done
 	rm -f ${dir}tmp_downlist >/dev/null 2>&1
 }
-
 # 当前设备列表
 function current_device(){
-	( echo "$lite_enable"|grep -q "content" ) || ( echo "$lite_enable"|grep -q "device" ) && return
 	[ -f ${dir}ipAddress ] && local logrow=$(grep -c "" ${dir}ipAddress) || local logrow="0";[ $logrow -eq "0" ] && return
 	[ -f ${dir}usage.db ] && local ip_total_db="${MSG_TOTAL_TRAFFIC}${str_space}${str_space}${str_space}${str_space}"
 	content="${content}${str_splitline}${str_title_start}${font_blue} ${MSG_ONLINE_DEVICES_PREFIX} ${logrow} ${MSG_ONLINE_DEVICES_SUFFIX}${font_end}${str_title_end}${str_linefeed}${str_tab}IP 地址${str_space}${str_space}${str_space}${str_space}${str_space}${str_space}${str_space}${str_space}${str_space}${ip_total_db}${boldstar}客户端名${boldstar}"
@@ -935,19 +1360,19 @@ function cpu_load(){
 	if [ ! -z "$temperature_enable" ] && [ "$temperature_enable" -eq "1" ] && [ ! -z "$temperature" ]; then
 		[ -z "$temperature_time" ] && temperature_time=`date +%s`
 		local cpu_wendu=`soc_temp`;
-		[ -z "$cpu_wendu" ] && echo "`date "+%Y-%m-%d %H:%M:%S"`  [!!!] Cannot read ${MSG_DEVICE_TEMP}, please check command" >> ${logfile}
+		[ -z "$cpu_wendu" ] && _log "[Warn] Cannot read device temperature, please check command"
 
 		if [ `expr $cpu_wendu \> $temperature` -eq "1" ]; then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!ALERT!!] ${MSG_CPU_TEMP_HIGH}: ${cpu_wendu}" >> ${logfile}
+			_log "[Alert] CPU temperature too high: ${cpu_wendu}C"
 		else
 			temperature_time=`date +%s`
 		fi
 
 		if [ "$((`date +%s`-$temperature_time))" -ge "300" ] && [ -z "$temperaturecd_time" ]; then
-			title="${MSG_CPU_TEMP_HIGH}！"
+			[ -z "$title" ] && title="🔥 ${MSG_CPU_TEMP_HIGH}" || title="🔥 设备性能告警"
 			temperaturecd_time=`date +%s`
-			echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text} ${MSG_CPU_TEMP_HIGH}: ${cpu_wendu}" >> ${logfile}
-			content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_CPU_TEMP_HIGH}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_CPU_TEMP_WARN1}${str_linefeed}${str_tab}${MSG_WARN_MUTE_1HR}${str_linefeed}${str_tab}${MSG_CUR_TEMP}: ${cpu_wendu}℃"
+			_log "${disturb_text}[Alert] CPU temperature too high: ${cpu_wendu}C"
+			_append_sec "${str_title_start}🔥 ${MSG_CPU_TEMP_HIGH}${str_title_end}${str_linefeed}• ${MSG_CUR_TEMP}：${code_start}${cpu_wendu}℃${code_end}${str_linefeed}• ${MSG_CPU_TEMP_WARN1}${str_linefeed}• ${MSG_WARN_MUTE_1HR}"
 		elif [ ! -z "$temperaturecd_time" ] && [ "$((`date +%s`-$temperaturecd_time))" -ge "3300" ] ;then
 			unset temperaturecd_time
 		fi
@@ -956,10 +1381,10 @@ function cpu_load(){
 	if [ ! -z "$cpuload_enable" ] && [ "$cpuload_enable" -eq "1" ] && [ ! -z "$cpuload" ]; then
 		[ -z "$cpuload_time" ] && cpuload_time=`date +%s`
 		local cpu_fuzai=`cat /proc/loadavg|awk '{print $1}'` 2>/dev/null
-		[ -z "$cpu_fuzai" ] && echo "`date "+%Y-%m-%d %H:%M:%S"`  [!!!] Cannot read device load, please check command" >> ${logfile}
+		[ -z "$cpu_fuzai" ] && _log "[Warn] Cannot read device load, please check command"
 
 		if [ `expr $cpu_fuzai \> $cpuload` -eq "1" ]; then
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!ALERT!!] ${MSG_CPU_LOAD_HIGH}: ${cpu_fuzai}" >> ${logfile}
+			_log "[Alert] CPU load too high: ${cpu_fuzai}"
 			cputop log
 		else
 			cpuload_time=`date +%s`
@@ -967,14 +1392,10 @@ function cpu_load(){
 
 		if [ "$((`date +%s`-$cpuload_time))" -ge "300" ] && [ -z "$cpucd_time" ]; then
 			unset getlogtop
-			if [ ! -z "$title" ] && ( echo "$title"|grep -q "过高" ); then
-				title="设备报警！"
-			else
-				title="${MSG_CPU_LOAD_HIGH}！"
-			fi
+			[ -z "$title" ] && title="🔥 ${MSG_CPU_LOAD_HIGH}" || title="🔥 设备性能告警"
 			cpucd_time=`date +%s`
-			echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text} CPU Load Too High: ${cpu_fuzai}" >> ${logfile}
-			content="${content}${str_splitline}${font_red}${MSG_CPU_LOAD_HIGH}${font_end}${str_linefeed}${str_tab}CPU 负载已连续五分钟超过预设${str_linefeed}${str_tab}${MSG_WARN_MUTE_1HR}${str_linefeed}${str_tab}${MSG_CUR_LOAD}: ${cpu_fuzai}"
+			_log "${disturb_text}[Alert] CPU load too high: ${cpu_fuzai}"
+			_append_sec "${str_title_start}🔥 ${MSG_CPU_LOAD_HIGH}${str_title_end}${str_linefeed}• ${MSG_CUR_LOAD}：${code_start}${cpu_fuzai}${code_end}${str_linefeed}• CPU 负载已连续五分钟超过预设${str_linefeed}• ${MSG_WARN_MUTE_1HR}"
 			cputop
 		elif [ ! -z "$cpucd_time" ] && [ "$((`date +%s`-$cpucd_time))" -ge "3300" ] ;then
 			unset cpucd_time
@@ -983,17 +1404,17 @@ function cpu_load(){
 }
 
 function cputop(){
-	[ -z "$1" ] && content="${content}${str_splitline}${str_title_start} 当前 ${MSG_CPU_TOP3}${str_title_end}"
+	[ -z "$1" ] && content="${content}${str_linefeed}${str_title_start}📌 ${MSG_CPU_TOP3}${str_title_end}"
 	local gettop=`top -bn 1|grep -v "top -bn 1"`
 	for i in `seq 5 7`; do
 		local top_name=`echo "${gettop}"|awk 'NR=='${i}|awk '{print ($8 ~ /\/bin\/sh|\/bin\/bash/) ? $9 : $8}'`
 		local top_load=`echo "${gettop}"|awk 'NR=='${i}|awk '{print $7}'`
 		local temp_top="${top_name} ${top_load}"
 		[ ! -z "$1" ] && local logtop="$logtop  $temp_top"
-		[ -z "$1" ] && content="${content}${str_linefeed}${str_tab}${temp_top}"
+		[ -z "$1" ] && content="${content}${str_linefeed}• ${code_start}$(_esc "$top_name")${code_end} · ${code_start}${top_load}${code_end}"
 	done
 	unset i
-	[ ! -z "$1" ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!ALERT!!] Top 3 CPU Processes: ${logtop}" >> ${logfile}
+	[ ! -z "$1" ] && _log "[Alert] Top 3 CPU processes: ${logtop}"
 }
 
 # 生成日志监控文件，避免后台影响 wait 语句
@@ -1020,106 +1441,72 @@ function login_send(){
 	cat ${dir}login_monitor|grep -i "Bad password attempt\|Login attempt for nonexistent user from"|grep -Eo "[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}" >> ${dir}ssh_failed
 	echo "" > ${dir}login_monitor
 	add_ip_black
-	
-	local login_ip_list=`cat ${dir}web_login|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
+
+	local login_ip_list=$(cat ${dir}web_login|awk '{print $2}'|grep -v "^$"|sort -u|head -n1)
 	for login_ip in $login_ip_list; do
 		[ -z "$login_ip" ] && continue
 		echo "$ip_white_list"|grep -w -q "$login_ip" && continue
-		local web_login_time=`cat ${dir}web_login|grep -w ${login_ip}|awk '{print $1}'|grep -v "^$"|sort -u|head -n1`
-		local web_login_mode=`cat ${dir}web_login|grep -w ${login_ip}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1`
+		local web_login_time=$(cat ${dir}web_login|grep -w ${login_ip}|awk '{print $1}'|grep -v "^$"|sort -u|head -n1)
+		local web_login_mode=$(cat ${dir}web_login|grep -w ${login_ip}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1)
 		if [ ! -z "$web_logged" ] && [ "$web_logged" -eq "1" ]; then
-			if [ -z "$title" ]; then
-				title="${login_ip} 通过 Web ${MSG_LOGGED_INTO_ROUTER}"
-				content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_LOGIN_INFO}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${web_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			elif ( echo "$title"|grep -q "${MSG_LOGGED_INTO_ROUTER}" ); then
-				title="${login_ip} ${title}"
-				content="${content}${str_splitline}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${web_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			else
-				title="${MSG_DEVICE_STATUS_CHANGE}"
-				content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_LOGIN_SUCCESS}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${web_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			fi
+			[ -z "$title" ] && title="🔐 Web 登录提醒" || title="🔐 ${MSG_LOGIN_INFO}"
+			local _wcard="${str_title_start}🔐 Web ${MSG_LOGIN_SUCCESS}${str_title_end}${str_linefeed}• 来源 IP：${code_start}${login_ip}${code_end}${str_linefeed}• 登录时间：${code_start}${web_login_time}${code_end}"
+			[ -n "$web_login_mode" ] && _wcard="${_wcard}${str_linefeed}• 认证方式：${code_start}${web_login_mode}${code_end}"
+			_append_sec "$_wcard"
 		fi
-		echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Device ${login_ip} via web ${web_login_mode} ${MSG_LOGGED_INTO_ROUTER} " >> ${logfile}
+		_log "${disturb_text}[Info] Web login (${web_login_mode}) from ${login_ip}"
 	done
 	echo "" > ${dir}web_login
-	unset login_ip login_ip_list
 
-	local login_ip_list=`cat ${dir}ssh_login|awk '{print $2}'|grep -v "^$"|sort -u|head -n1`
+	local login_ip_list=$(cat ${dir}ssh_login|awk '{print $2}'|grep -v "^$"|sort -u|head -n1)
 	for login_ip in $login_ip_list; do
 		[ -z "$login_ip" ] && continue
 		echo "$ip_white_list"|grep -w -q "$login_ip" && continue
-		local ssh_login_time=`cat ${dir}ssh_login|grep -w ${login_ip}|awk '{print $1}'|grep -v "^$"|sort -u|head -n1`
-		local ssh_login_mode=`cat ${dir}ssh_login|grep -w ${login_ip}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1`
-		[ ! -z "$ssh_login_mode" ] && local content_mode="${str_linefeed}${str_tab}${MSG_LOGIN_MODE}: ${str_space}${str_space}${str_space}${str_space}${ssh_login_mode}"
+		local ssh_login_time=$(cat ${dir}ssh_login|grep -w ${login_ip}|awk '{print $1}'|grep -v "^$"|sort -u|head -n1)
+		local ssh_login_mode=$(cat ${dir}ssh_login|grep -w ${login_ip}|awk '{print $3}'|grep -v "^$"|sort -u|head -n1)
 		if [ ! -z "$ssh_logged" ] && [ "$ssh_logged" -eq "1" ]; then
-			if [ -z "$title" ]; then
-				title="${login_ip} via SSH ${MSG_LOGGED_INTO_ROUTER}"
-				content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_LOGIN_SUCCESS}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ssh_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			elif ( echo "$title"|grep -q "${MSG_LOGGED_INTO_ROUTER}" ); then
-				title="${login_ip} ${title}"
-				content="${content}${str_splitline}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ssh_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			else
-				title="${MSG_DEVICE_STATUS_CHANGE}"
-				content="${content}${str_splitline}${str_title_start}${font_green} ${MSG_LOGIN_SUCCESS}${str_title_end}${str_linefeed}${str_tab}${MSG_TIME}: ${str_space}${str_space}${str_space}${str_space}${str_space}${ssh_login_time}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}${content_mode}"
-			fi
+			[ -z "$title" ] && title="🔐 SSH 登录提醒" || title="🔐 ${MSG_LOGIN_INFO}"
+			local _scard="${str_title_start}🔐 SSH ${MSG_LOGIN_SUCCESS}${str_title_end}${str_linefeed}• 来源 IP：${code_start}${login_ip}${code_end}${str_linefeed}• 登录时间：${code_start}${ssh_login_time}${code_end}"
+			[ -n "$ssh_login_mode" ] && _scard="${_scard}${str_linefeed}• 认证方式：${code_start}${ssh_login_mode}${code_end}"
+			_append_sec "$_scard"
 		fi
-		echo "`date "+%Y-%m-%d %H:%M:%S"` [info] Device ${login_ip} via SSH ${ssh_login_mode} ${MSG_LOGGED_INTO_ROUTER} " >> ${logfile}
+		_log "[Info] SSH login (${ssh_login_mode}) from ${login_ip}"
 	done
 	echo "" > ${dir}ssh_login
-	unset login_ip login_ip_list
 
-	local login_ip_list=`cat ${dir}web_failed|awk '{print $1}'|grep -v "^$"|sort -u|head -n1`
+	local login_ip_list=$(cat ${dir}web_failed|awk '{print $1}'|grep -v "^$"|sort -u|head -n1)
 	for login_ip in $login_ip_list; do
 		[ -z "$login_ip" ] && continue
 		echo "$ip_white_list"|grep -w -q "$login_ip" && continue
-		local web_login_sum=`cat ${dir}web_failed|grep -w "${login_ip}"|wc -l`
+		local web_login_sum=$(cat ${dir}web_failed|grep -w "${login_ip}"|wc -l)
 		if [ "$web_login_sum" -ge "$login_max_num" ] ;then
 			if [ ! -z "$web_login_failed" ] && [ "$web_login_failed" -eq "1" ]; then
-				if [ -z "$title" ]; then
-					title="${login_ip} 通过 Web ${MSG_FREQ_LOGIN_ATTEMPT}"
-					content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_LOGIN_FAILED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-					elif ( echo "$title"|grep -q "${MSG_FREQ_LOGIN_ATTEMPT}" ); then
-						title="${login_ip} ${title}"
-						content="${content}${str_splitline}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-					else
-						title="${MSG_DEVICE_STATUS_CHANGE}"
-						content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_LOGIN_FAILED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-				fi
+				[ -z "$title" ] && title="🚨 Web 登录安全告警" || title="🚨 安全告警"
+				_append_sec "${str_title_start}🚨 Web ${MSG_LOGIN_FAILED}${str_title_end}${str_linefeed}• 来源 IP：${code_start}${login_ip}${code_end}${str_linefeed}• 失败次数：${code_start}${web_login_sum} 次${code_end}"
 			fi
 			sed -i "/^${login_ip}$/d" ${dir}web_failed
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Device ${login_ip} via Web ${MSG_FREQ_LOGIN_ATTEMPT}" >> ${logfile}
+			_log "[Alert] Excessive failed Web login attempts from ${login_ip}"
 			add_ip_black $login_ip
 		fi
 	done
-	unset login_ip
 
-	local login_ip_list=`cat ${dir}ssh_failed|awk '{print $1}'|grep -v "^$"|sort -u|head -n1`
+	local login_ip_list=$(cat ${dir}ssh_failed|awk '{print $1}'|grep -v "^$"|sort -u|head -n1)
 	for login_ip in $login_ip_list; do
 		[ -z "$login_ip" ] && continue
 		echo "$ip_white_list"|grep -w -q "$login_ip" && continue
-		local ssh_login_sum=`cat ${dir}ssh_failed|grep -w "${login_ip}"|wc -l`
+		local ssh_login_sum=$(cat ${dir}ssh_failed|grep -w "${login_ip}"|wc -l)
 		if [ "$ssh_login_sum" -ge "$login_max_num" ] ;then
 			if [ ! -z "$ssh_login_failed" ] && [ "$ssh_login_failed" -eq "1" ]; then
-				if [ -z "$title" ]; then
-					title="${login_ip} via SSH ${MSG_FREQ_LOGIN_ATTEMPT}"
-					content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_LOGIN_FAILED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-					elif ( echo "$title"|grep -q "${MSG_FREQ_LOGIN_ATTEMPT}" ); then
-						title="${login_ip} ${title}"
-						content="${content}${str_splitline}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-					else
-						title="${MSG_DEVICE_STATUS_CHANGE}"
-						content="${content}${str_splitline}${str_title_start}${font_red} ${MSG_LOGIN_FAILED}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_IP}: ${str_space}${str_space}${str_space}${str_space}${login_ip}"
-				fi
+				[ -z "$title" ] && title="🚨 SSH 登录安全告警" || title="🚨 安全告警"
+				_append_sec "${str_title_start}🚨 SSH ${MSG_LOGIN_FAILED}${str_title_end}${str_linefeed}• 来源 IP：${code_start}${login_ip}${code_end}${str_linefeed}• 失败次数：${code_start}${ssh_login_sum} 次${code_end}"
 			fi
 			sed -i "/^${login_ip}$/d" ${dir}ssh_failed
-			echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Device ${login_ip} via SSH ${MSG_FREQ_LOGIN_ATTEMPT}" >> ${logfile}
+			_log "[Alert] Excessive failed SSH login attempts from ${login_ip}"
 			add_ip_black $login_ip
 		fi
 	done
-	unset login_ip
-
+	unset login_ip login_ip_list
 }
-
 # 添加黑名单
 function add_ip_black(){
 	[ -f "${ip_blacklist_path}" ] && local logrow=$(grep -c "" ${ip_blacklist_path}) || local logrow="0"
@@ -1145,84 +1532,114 @@ function add_ip_black(){
 
 # 发送定时数据
 function send(){
-	echo "`date "+%Y-%m-%d %H:%M:%S"` [Cron Data] Created scheduled task" >> ${logfile}
+	_log "[Cron] Creating scheduled report"
 	watchtower_disturb;local send_disturb=$?
-	get_config "send_title" "router_status" "router_temp" "router_wan" "client_list" "google_check_timeout"
+	get_config "router_status" "router_temp" "router_wan" "client_list" "google_check_timeout"
 
-	[ -z "$send_title" ] && local send_title="${MSG_ROUTER_STATUS}"
+	local send_title=""
 	[ -z "$google_check_timeout" ] && local google_check_timeout="10"
-	[ ! -z "$1" ] && local send_title="${MSG_SEND_TEST}" && local send_content="${str_splitline}${str_title_start}${MSG_CONTENT_1}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_1}${str_linefeed}${str_tab}${MSG_DEVICE_2}${str_splitline}${str_title_start}${MSG_CONTENT_2}${str_title_end}${str_linefeed}${str_tab}${MSG_DEVICE_3}${str_linefeed}${str_tab}${MSG_DEVICE_4}"
+	local send_content=""
+	if [ ! -z "$1" ]; then
+		local send_title="🔔 ${MSG_SEND_TEST}"
+		local send_content="${str_title_start}📊 ${MSG_CONTENT_1}${str_title_end}${str_linefeed}• ${MSG_DEVICE_1}${str_linefeed}• ${MSG_DEVICE_2}${str_splitline}${str_title_start}🌐 ${MSG_CONTENT_2}${str_title_end}${str_linefeed}• ${MSG_DEVICE_3}${str_linefeed}• ${MSG_DEVICE_4}"
+	fi
 	[ -z "$1" ] && [ ! -z "$client_list" ] && [ "$client_list" -eq "1" ] && > ${dir}send_enable.lock && watchtower_first &
 
 	if [ -z "$1" ] && [ ! -z "$router_status" ] && [ "$router_status" -eq "1" ]; then
-		local systemload=`cat /proc/loadavg|awk '{print $1" "$2" "$3}'`
-		local cpuload=`getcpu`
-		local ramload=`free -m|sed -n '2p'|awk '{printf "%.2f%%\n",($3/$2)*100}'`
-		local Qwai=`curl -o /dev/null --connect-timeout ${google_check_timeout} --max-time ${google_check_timeout} -s -w %{http_code} www.google.com`
-		if [[ "$Qwai" -eq "200" ]] || [[ "$Qwai" -eq "301" ]] || [[ "$Qwai" -eq "302" ]]; then
-			local Qwai_status="${MSG_CONNECTED_EXC}"
+		local systemload=$(cat /proc/loadavg|awk '{print $1" "$2" "$3}')
+		local cpuload=$(getcpu)
+		local ramload=$(free -m|sed -n '2p'|awk '{printf "%.1f%%",($3/$2)*100}')
+		local Qwai=$(curl -o /dev/null --connect-timeout ${google_check_timeout} --max-time ${google_check_timeout} -s -w %{http_code} www.google.com)
+		if [ "$Qwai" = "200" ] || [ "$Qwai" = "301" ] || [ "$Qwai" = "302" ]; then
+			local Qwai_status="🟢 ${MSG_CONNECTED_EXC}"
 		else
-			local Qwai_status="${MSG_DISCONNECTED_EXC}"
+			local Qwai_status="🔴 ${MSG_DISCONNECTED_EXC}"
 		fi
-		local systemstatustime=`cat /proc/uptime|awk -F. -v fmt="${MSG_UPTIME_FMT}" '{run_days=$1 / 86400;run_hour=($1 % 86400)/3600;run_minute=($1 % 3600)/60;run_second=$1 % 60;printf(fmt,run_days,run_hour,run_minute,run_second)}'`;unset run_days run_hour run_minute run_second
-		local send_content="${send_content}${str_splitline}${str_title_start}${font_blue} ${MSG_SYS_STATUS}${font_end}${str_title_end}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${MSG_AVG_LOAD}: ${systemload}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${MSG_CPU_LOAD}: ${cpuload}${percentsym}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${MSG_MEM_LOAD}: ${ramload}${percentsym}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${MSG_GLOBAL_NET}: ${Qwai_status}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${systemstatustime}"
-	fi
-
-	if [ -z "$1" ] && [ ! -z "$router_temp" ] && [ "$router_temp" -eq "1" ]; then
-		local cputemp=`soc_temp`
-		[ ! -z "$cputemp" ] && local send_content="${send_content}${str_splitline}${str_title_start}${font_blue} ${MSG_DEVICE_TEMP}${font_end}${str_title_end}${str_linefeed}${str_tab}CPU：${cputemp}℃"
-		[ -z "$cputemp" ] && local send_content="${send_content}${str_splitline}${str_title_start}${font_red} ${MSG_DEVICE_TEMP}${font_end}${str_title_end}${str_linefeed}${str_tab}无法获取${MSG_DEVICE_TEMP}"
+		local systemstatustime=$(cat /proc/uptime|awk -F. -v fmt="${MSG_UPTIME_FMT}" '{run_days=$1 / 86400;run_hour=($1 % 86400)/3600;run_minute=($1 % 3600)/60;run_second=$1 % 60;printf(fmt,run_days,run_hour,run_minute,run_second)}');unset run_days run_hour run_minute run_second
+		local sec_status="${str_title_start}📊 ${MSG_SYS_STATUS}${str_title_end}"
+		sec_status="${sec_status}${str_linefeed}• ${MSG_CPU_LOAD}：${code_start}${cpuload}${code_end}  |  ${MSG_MEM_LOAD}：${code_start}${ramload}${code_end}"
+		sec_status="${sec_status}${str_linefeed}• ${MSG_AVG_LOAD}：${code_start}${systemload}${code_end}"
+		if [ ! -z "$router_temp" ] && [ "$router_temp" -eq "1" ]; then
+			local cputemp=$(soc_temp)
+			[ -n "$cputemp" ] && sec_status="${sec_status}${str_linefeed}• ${MSG_DEVICE_TEMP}：${code_start}${cputemp}℃${code_end}  |  ${MSG_GLOBAL_NET}：${Qwai_status}" || sec_status="${sec_status}${str_linefeed}• ${MSG_DEVICE_TEMP}：${MSG_CANT_GET_TEMP}  |  ${MSG_GLOBAL_NET}：${Qwai_status}"
+		else
+			sec_status="${sec_status}${str_linefeed}• ${MSG_GLOBAL_NET}：${Qwai_status}"
+		fi
+		sec_status="${sec_status}${str_linefeed}• ${systemstatustime}"
+		send_content="${send_content:+${send_content}${str_splitline}}${sec_status}"
+	elif [ -z "$1" ] && [ ! -z "$router_temp" ] && [ "$router_temp" -eq "1" ]; then
+		local cputemp=$(soc_temp)
+		local sec_temp="${str_title_start}🌡 ${MSG_DEVICE_TEMP}${str_title_end}${str_linefeed}• CPU：${code_start}${cputemp:-$MSG_CANT_GET_TEMP}${cputemp:+℃}${code_end}"
+		send_content="${send_content:+${send_content}${str_splitline}}${sec_temp}"
 	fi
 
 	if [ -z "$1" ] && [ ! -z "$router_wan" ] && [ "$router_wan" -eq "1" ]; then
-		local send_wanIP=`getip wanipv4`;local send_hostIP=`getip hostipv4`
-		local send_content="${send_content}${str_splitline}${str_title_start}${font_blue} ${MSG_WAN_INFO}${font_end}${str_title_end}${str_linefeed}${str_tab}${MSG_IF_IP}:${send_wanIP}"
-		local send_content="${send_content}${str_linefeed}${str_tab}${MSG_PUB_IP}:${send_hostIP}"
-		if [ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ]; then
-			local send_wanIPv6=`getip wanipv6`;local send_hostIPv6=`getip hostipv6`
-			local send_content="${send_content}${str_linefeed}${str_tab}ipv6 :${send_wanIPv6}"
-			local send_content="${send_content}${str_linefeed}${str_tab}${MSG_PUB_IPV6}:${send_hostIPv6}"
+		local send_wanIP=$(getip wanipv4);local send_hostIP=$(getip hostipv4)
+		local sec_wan="${str_title_start}🌐 ${MSG_WAN_INFO}${str_title_end}"
+		if [ -n "$send_wanIP" ] && [ "$send_wanIP" = "$send_hostIP" ]; then
+			sec_wan="${sec_wan}${str_linefeed}• IPv4：${code_start}${send_wanIP}${code_end}"
+		else
+			[ -n "$send_wanIP" ] && sec_wan="${sec_wan}${str_linefeed}• ${MSG_IF_IP}：${code_start}${send_wanIP}${code_end}"
+			[ -n "$send_hostIP" ] && sec_wan="${sec_wan}${str_linefeed}• ${MSG_PUB_IP}：${code_start}${send_hostIP}${code_end}"
+			[ -n "$send_wanIP" ] && [ -n "$send_hostIP" ] && ! echo "$send_wanIP"|grep -q -w "$send_hostIP" && sec_wan="${sec_wan}${str_linefeed}• ⚠️ ${MSG_IP_MISMATCH}"
 		fi
-		( ! echo "$send_wanIP"|grep -q -w ${send_hostIP} ) && local send_content="${send_content}${str_linefeed}${str_tab}${MSG_IP_MISMATCH}"
-		local interfaceuptime=`getinterfaceuptime`
-		[ ! -z "$interfaceuptime" ] && local wanstatustime=`getinterfaceuptime|awk -F. -v fmt="${MSG_ONLINE_TIME}: %d${MSG_DAY}%d${MSG_HOUR}%d${MSG_MINUTE}%d${MSG_SECOND}" '{run_days=$1 / 86400;run_hour=($1 % 86400)/3600;run_minute=($1 % 3600)/60;run_second=$1 % 60;printf(fmt,run_days,run_hour,run_minute,run_second)}'` && unset run_days run_hour run_minute run_second
-		local send_content="${send_content}${str_linefeed}${str_tab}${wanstatustime}"
+		if [ ! -z "$watchtower_ipv6" ] && [ "$watchtower_ipv6" -ne "0" ]; then
+			local send_wanIPv6=$(getip wanipv6);local send_hostIPv6=$(getip hostipv6)
+			[ -n "$send_wanIPv6" ] && sec_wan="${sec_wan}${str_linefeed}• IPv6：${code_start}${send_wanIPv6}${code_end}"
+			[ -n "$send_hostIPv6" ] && [ "$send_hostIPv6" != "$send_wanIPv6" ] && sec_wan="${sec_wan}${str_linefeed}• ${MSG_PUB_IPV6}：${code_start}${send_hostIPv6}${code_end}"
+		fi
+		local interfaceuptime=$(getinterfaceuptime)
+		[ -n "$interfaceuptime" ] && local wanstatustime=$(echo "$interfaceuptime"|awk -F. -v fmt="${MSG_ONLINE_TIME}：%d${MSG_DAY}%d${MSG_HOUR}%d${MSG_MINUTE}%d${MSG_SECOND}" '{run_days=$1 / 86400;run_hour=($1 % 86400)/3600;run_minute=($1 % 3600)/60;run_second=$1 % 60;printf(fmt,run_days,run_hour,run_minute,run_second)}') && sec_wan="${sec_wan}${str_linefeed}• ${wanstatustime}"
+		send_content="${send_content:+${send_content}${str_splitline}}${sec_wan}"
 	fi
 
 	if [ -z "$1" ] && [ ! -z "$client_list" ] && [ "$client_list" -eq "1" ]; then
 		wait
-		local IPLIST=`cat ${dir}ipAddress 2>/dev/null|awk '{print $1}'`
+		local IPLIST=$(cat ${dir}ipAddress 2>/dev/null|awk '{print $1}')
 		[ -f ${dir}ipAddress ] && local logrow=$(grep -c "" ${dir}ipAddress) || local logrow="0"
-		[ "$logrow" -eq "0" ] && local send_content="${send_content}${str_splitline}${str_title_start}${font_red} ${MSG_NO_ONLINE_DEVICES}${font_end}${str_title_end}" || local send_content="${send_content}${str_splitline}${str_title_start}${font_blue} ${MSG_ONLINE_DEVICES_PREFIX} ${logrow} 台${font_end}${str_title_end}"
-		for ip in $IPLIST; do
-			local time_up=`cat ${dir}ipAddress|grep -w ${ip}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1`
-			local time1=`date +%s`
-			local time1=$(time_for_humans `expr ${time1} - ${time_up}`)
-			local ip_mac=`getmac ${ip}`
-			local ip_name=`getname ${ip} ${ip_mac}`
-			local ip_total=`usage get ${ip_mac}`;[ ! -z "$ip_total" ] && local ip_total="${MSG_TOTAL_TRAFFIC}：${ip_total}  "
-			local ip_name=`cut_str $ip_name 18`
-			local send_content="${send_content}${str_linefeed}${str_tab}${font_green2}【${ip_name}】${font_end2}  ${ip}${str_linefeed}${str_tab}${ip_total}在线 ${time1}"
-			unset ip_total time_down time_up time1 ip_mac ip_name
-		done
+		if [ "$logrow" -eq "0" ]; then
+			send_content="${send_content:+${send_content}${str_splitline}}${str_title_start}💻 ${MSG_NO_ONLINE_DEVICES}${str_title_end}"
+		else
+			local sec_dev="${str_title_start}💻 ${MSG_ONLINE_DEVICES_PREFIX} (${logrow})${str_title_end}"
+			local dev_lines=""
+			for ip in $IPLIST; do
+				local time_up=$(cat ${dir}ipAddress|grep -w ${ip}|awk '{print $4}'|grep -v "^$"|sort -u|head -n1)
+				local time1=$(date +%s)
+				local time1=$(time_for_humans $(expr ${time1} - ${time_up}))
+				local ip_mac=$(getmac ${ip})
+				local ip_name=$(getname ${ip} ${ip_mac})
+				local ip_total=$(usage get ${ip_mac});[ -n "$ip_total" ] && local ip_total=" · ${ip_total}"
+				local ip_name=$(_esc "$(cut_str "$ip_name" 18)")
+				dev_lines="${dev_lines:+${dev_lines}${str_linefeed}}• ${bold_start}${ip_name}${bold_end} · ${code_start}${ip}${code_end} · ${time1}${ip_total}"
+				unset ip_total time_down time_up time1 ip_mac ip_name
+			done
+			if [ -n "$quote_start" ]; then
+				sec_dev="${sec_dev}${str_linefeed}${quote_start}${dev_lines}${quote_end}"
+			else
+				sec_dev="${sec_dev}${str_linefeed}${dev_lines}"
+			fi
+			send_content="${send_content:+${send_content}${str_splitline}}${sec_dev}"
+		fi
 	fi
 
-	[ ! -z "$device_name" ] && local send_title="【$device_name】${send_title}"
-	[ -z "$send_content" ] && local send_content="${str_splitline}${str_title_start} ${MSG_CRON_ERROR_TITLE}${str_title_end}${str_linefeed}${str_tab}${MSG_CRON_ERROR_EMPTY}${str_splitline}"
+	if [ -z "$1" ]; then
+		local _dev="${device_name:-$(uname -n)}"
+		local _tip="${send_hostIP:-$send_wanIP}"
+		[ -z "$_tip" ] && _tip=$(getip wanipv4)
+		[ -z "$_tip" ] && command -v ubus >/dev/null 2>&1 && _tip=$(ubus call network.interface.lan status 2>/dev/null | /usr/bin/jq -r '."ipv4-address"[0].address // empty' 2>/dev/null)
+		[ -n "$_tip" ] && send_title="📡 ${_dev}-${_tip}" || send_title="📡 ${_dev}"
+	else
+		send_title=$(_fmt_title "$send_title")
+	fi
 	local send_rc=0
 	if [ "$send_disturb" -eq "0" ]; then
 		diy_send "${send_title}" "${send_content}" "${jsonpath}" >/dev/null 2>&1
 		send_rc=$?
 	fi
 	if [ "$send_rc" -ne 0 ]; then
-		echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Scheduled push failed, please check network or settings" >> ${logfile}
+		_log "[Error] Scheduled push failed, please check network or settings"
 	else
-		echo "`date "+%Y-%m-%d %H:%M:%S"` ${disturb_text}Scheduled push task completed" >> ${logfile}
+		_log "${disturb_text}Scheduled push task completed"
 	fi
 	deltemp
 	return "$send_rc"
@@ -1231,7 +1648,7 @@ function send(){
 # 初始化
 read_config
 deltemp
-watchtower_cron
+[ -z "$1" ] && watchtower_cron
 
 # 限制并发进程
 [ -z "$thread_num" ] || [ "$thread_num" -eq "0" ] && thread_num=5
@@ -1261,8 +1678,7 @@ if [ "$1" ] ;then
 				ip_changes
 			fi
 			if [ -n "$title" ] && [ -n "$content" ] && [ "$disturb" -eq "0" ]; then
-				[ -n "$device_name" ] && title="【$device_name】$title"
-				( echo "$lite_enable"|grep -q "content" ) && content="$title"
+				title=$(_fmt_title "$title")
 				diy_send "${title}" "${content}" "${jsonpath}" >/dev/null 2>&1
 				rc=$?
 			fi
@@ -1310,8 +1726,7 @@ while [ "$watchtower_enable" -eq "1" ]; do
 	# 离线缓存区推送
 	[ ! -f "${dir}send_enable.lock" ] && down_send
 
-	# 当前设备列表
-	[ ! -z "$content" ] && [ ! -f "${dir}send_enable.lock" ] && current_device
+	# 即时推送仅发送当前事件本身，不附带全量在线设备列表（全量设备仅在定时推送开启 client_list 时附带）
 
 	# 无人值守任务
 	[ ! -f "${dir}send_enable.lock" ] && unattended
@@ -1327,8 +1742,7 @@ while [ "$watchtower_enable" -eq "1" ]; do
 
 	# 通知
 	if [ ! -f "${dir}send_enable.lock" ] && [ ! -z "$title" ] && [ ! -z "$content" ]; then
-		[ ! -z "$device_name" ] && title="【$device_name】$title"
-		( echo "$lite_enable"|grep -q "content" ) && content="$title"
+		title=$(_fmt_title "$title")
 		[ "$disturb" -eq "0" ] && diy_send "${title}" "${content}" "${jsonpath}" >/dev/null 2>&1
 		[ $? -eq 1 ] && echo "`date "+%Y-%m-%d %H:%M:%S"` [!!!] Push failed, please check network or settings " >> ${logfile}
 	fi

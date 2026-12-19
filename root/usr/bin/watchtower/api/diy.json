@@ -1,13 +1,13 @@
 {
-    "url": "http://192.168.1.111:8000/",
+    "url": "${api_url}",
     "data": "@${tempjsonpath}",
     "content_type": "Content-Type: application/json",
-    "str_title_start": "**",
-    "str_title_end": "**",
+    "str_title_start": "",
+    "str_title_end": "",
     "str_linefeed": "\\n",
-    "str_splitline": "\\n----\\n",
+    "str_splitline": "\\n\\n",
     "str_space": " ",
-    "str_tab": "    ",
+    "str_tab": "",
     "font_red": "",
     "font_green": "",
     "font_green2": "",
@@ -16,10 +16,13 @@
     "font_end": "",
     "font_end2": "",
     "percentsym": "%",
-    "boldstar": "**",
-    "table_tab": "┋",
+    "boldstar": "",
+    "codewrap": "",
+    "quotestart": "",
+    "quoteend": "",
+    "table_tab": "|",
     "type": {
-        "title": "\"${1}\"",
-        "body": "\"${2}\""
+        "title": "${1}",
+        "body": "${2}"
     }
 }

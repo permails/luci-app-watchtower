@@ -2,12 +2,12 @@
     "url": "https://api.telegram.org/bot${tg_token}/sendMessage",
     "data": "@${tempjsonpath}",
     "content_type": "Content-Type: application/json",
-    "str_title_start": "",
-    "str_title_end": "",
+    "str_title_start": "<b>",
+    "str_title_end": "</b>",
     "str_linefeed": "\\n",
-    "str_splitline": "\\n---\\n",
+    "str_splitline": "\\n\\n",
     "str_space": " ",
-    "str_tab": "    ",
+    "str_tab": "",
     "font_red": "",
     "font_green": "",
     "font_green2": "",
@@ -16,10 +16,15 @@
     "font_end": "",
     "font_end2": "",
     "percentsym": "%",
-    "boldstar": "",
+    "boldstar": "<b>",
+    "codewrap": "<code>",
+    "quotestart": "<blockquote expandable>",
+    "quoteend": "</blockquote>",
     "table_tab": "|",
     "type": {
-        "chat_id": "\"${tg_chatid}\"",
-        "text": "\"${1}\\n\\n${2}\""
+        "chat_id": "${tg_chatid}",
+        "parse_mode": "HTML",
+        "disable_web_page_preview": true,
+        "text": "<b>${1}</b>\\n\\n${2}\\n\\n<i>🕒 ${nowtime}</i>"
     }
 }

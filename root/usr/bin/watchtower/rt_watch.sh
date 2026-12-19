@@ -8,7 +8,8 @@ mkdir -p /tmp/watchtower
 _log() {
 	local dbg=$(uci -q get watchtower.watchtower.debuglevel)
 	[ "$dbg" = "0" ] && return
-	echo "$(date '+%Y-%m-%d %H:%M:%S') [RT] $1" >> "$LOGFILE"
+	local clean=$(printf "%s" "$1" | LC_ALL=C tr -cd '\11\40-\176')
+	echo "$(date '+%Y-%m-%d %H:%M:%S') [RT] $clean" >> "$LOGFILE"
 }
 
 _log "Real-time watcher started"

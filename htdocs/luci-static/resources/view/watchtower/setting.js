@@ -59,57 +59,6 @@ return view.extend({
 		s.tab('advanced', _('Advanced Settings'));
 
 		/* ================= Basic Settings Tab ================= */
-		o = s.taboption('basic', form.MultiValue, 'lite_enable', _('Lite Mode'));
-		o.value('device', _('Lite Current Device List'));
-		o.value('nowtime', _('Lite Current Time'));
-		o.value('content', _('Push Title Only'));
-		o.renderWidget = function (section_id, option_index, cfgvalue) {
-			var curValues = L.toArray(cfgvalue != null ? cfgvalue : this.default);
-			var cbid = this.cbid(section_id);
-			var choices = [
-				{ key: 'device', label: _('Lite Current Device List') },
-				{ key: 'nowtime', label: _('Lite Current Time') },
-				{ key: 'content', label: _('Push Title Only') }
-			];
-
-			var nodes = [];
-			for (var i = 0; i < choices.length; i++) {
-				var c = choices[i];
-				var chk = E('input', {
-					'type': 'checkbox',
-					'name': cbid,
-					'value': c.key,
-					'id': cbid + '_' + c.key
-				});
-				if (curValues.indexOf(c.key) !== -1) {
-					chk.checked = true;
-				}
-				nodes.push(E('label', {
-					'for': cbid + '_' + c.key,
-					'style': 'display: inline-flex; align-items: center; gap: 6px; margin: 0 18px 4px 0; cursor: pointer; user-select: none; font-weight: normal;'
-				}, [chk, c.label]));
-			}
-
-			return E('div', { 'style': 'display: inline-flex; align-items: center; flex-wrap: wrap;' }, nodes);
-		};
-		o.formvalue = function (section_id) {
-			var cbid = this.cbid(section_id);
-			var nodes = document.querySelectorAll('input[name="' + cbid + '"]:checked');
-			var vals = [];
-			for (var i = 0; i < nodes.length; i++) {
-				vals.push(nodes[i].value);
-			}
-			return vals;
-		};
-		o.write = function (section_id, formvalue) {
-			var vals = L.toArray(formvalue);
-			if (vals.length > 0) {
-				return uci.set('watchtower', section_id, 'lite_enable', vals.join(' '));
-			} else {
-				return uci.unset('watchtower', section_id, 'lite_enable');
-			}
-		};
-
 		o = s.taboption('basic', form.ListValue, 'jsonpath', _('Push Mode'));
 		o.default = '/usr/bin/watchtower/api/telegram.json';
 		o.rmempty = false;
@@ -641,26 +590,6 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.depends('crontab', '1');
 
-		o = s.taboption('crontab', form.ListValue, 'regular_time_2', _('Send Time'));
-		o.rmempty = true;
-		o.value('', _('Disable'));
-		for (var t = 0; t <= 23; t++) {
-			o.value(t, _('Every day at %s o\'clock').format(t));
-		}
-		o.default = '';
-		o.datatype = 'uinteger';
-		o.depends('crontab', '1');
-
-		o = s.taboption('crontab', form.ListValue, 'regular_time_3', _('Send Time'));
-		o.rmempty = true;
-		o.value('', _('Disable'));
-		for (var t = 0; t <= 23; t++) {
-			o.value(t, _('Every day at %s o\'clock').format(t));
-		}
-		o.default = '';
-		o.datatype = 'uinteger';
-		o.depends('crontab', '1');
-
 		o = s.taboption('crontab', form.ListValue, 'interval_time', _('Send Interval'));
 		o.rmempty = true;
 		for (var t = 1; t <= 23; t++) {
@@ -670,12 +599,6 @@ return view.extend({
 		o.datatype = 'uinteger';
 		o.depends('crontab', '2');
 		o.description = _('<br/>Sends every * hours starting from 00:00');
-
-		o = s.taboption('crontab', form.Value, 'send_title', _('Push Title'));
-		o.depends('crontab', '1');
-		o.depends('crontab', '2');
-		o.placeholder = _('OpenWrt Router Status:');
-		o.description = _('<br/>Special characters may cause sending failure');
 
 		o = s.taboption('crontab', form.Flag, 'router_status', _('System Status'));
 		o.default = '1';
@@ -964,6 +887,16 @@ return view.extend({
 
 		function enhanceMap(mapNode) {
 			common.injectStyles();
+			var descs = mapNode.querySelectorAll('.cbi-value-description');
+			for (var d = 0; d < descs.length; d++) {
+				var desc = descs[d];
+				while (desc.firstChild && ((desc.firstChild.nodeType === 1 && desc.firstChild.tagName === 'BR') || (desc.firstChild.nodeType === 3 && !desc.firstChild.nodeValue.trim()))) {
+					desc.removeChild(desc.firstChild);
+				}
+				while (desc.lastChild && ((desc.lastChild.nodeType === 1 && desc.lastChild.tagName === 'BR') || (desc.lastChild.nodeType === 3 && !desc.lastChild.nodeValue.trim()))) {
+					desc.removeChild(desc.lastChild);
+				}
+			}
 			var rtTab = mapNode.querySelector('div[data-tab="realtime"]');
 			if (rtTab && !rtTab.classList.contains('pb-tab-grouped')) {
 				var children = Array.prototype.slice.call(rtTab.children);

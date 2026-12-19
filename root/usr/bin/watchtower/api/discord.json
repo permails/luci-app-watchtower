@@ -5,9 +5,9 @@
     "str_title_start": "**",
     "str_title_end": "**",
     "str_linefeed": "\\n",
-    "str_splitline": "\\n---\\n",
+    "str_splitline": "\\n\\n",
     "str_space": " ",
-    "str_tab": "    ",
+    "str_tab": "",
     "font_red": "",
     "font_green": "",
     "font_green2": "",
@@ -17,8 +17,20 @@
     "font_end2": "",
     "percentsym": "%",
     "boldstar": "**",
+    "codewrap": "`",
+    "quotestart": "",
+    "quoteend": "",
     "table_tab": "|",
     "type": {
-        "content": "\"**${1}**\\n${2}\""
+        "embeds": [
+            {
+                "title": "${1}",
+                "description": "${2}",
+                "color": 3447003,
+                "footer": {
+                    "text": "${device_name} · ${nowtime}"
+                }
+            }
+        ]
     }
 }
