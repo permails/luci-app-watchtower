@@ -294,11 +294,21 @@ return view.extend({
 				ui.showModal(_('Sending Test Message'), [
 					E('p', { 'class': 'spinning' }, _('Push test message is being sent...'))
 				]);
-				return fs.exec('/usr/bin/watchtower/watchtower', ['test']).catch(function () {
-				}).finally(function () {
+				return fs.exec('/usr/bin/watchtower/watchtower', ['test']).then(function (res) {
 					ui.hideModal();
-					if (btn) btn.disabled = false;
+					if (res && res.code === 0) {
+						ui.addNotification(null, E('p', _('Test message sent.')), 'info');
+					} else {
+						ui.addNotification(null, E('p', _('Test message failed. Please check the Log page for details.')), 'error');
+					}
+				}).catch(function (err) {
+					ui.hideModal();
+					ui.addNotification(null, E('p', String(err || _('Test message failed.'))), 'error');
 				});
+			}).catch(function (err) {
+				ui.addNotification(null, E('p', String(err || _('Save failed. Please check your settings.'))), 'error');
+			}).finally(function () {
+				if (btn) btn.disabled = false;
 			});
 		};
 

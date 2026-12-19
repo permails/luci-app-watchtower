@@ -4,6 +4,9 @@
 START=99
 STOP=10
 
+PID_MAIN="/var/run/watchtower.pid"
+PID_RT="/var/run/watchtower_rt.pid"
+
 _log_event() {
 	local dbg=$(uci -q get watchtower.watchtower.debuglevel)
 	[ "$dbg" = "0" ] && return
@@ -11,28 +14,53 @@ _log_event() {
 	echo "$(date '+%Y-%m-%d %H:%M:%S') [Service] $1" >> /tmp/watchtower/watchtower.log
 }
 
+_find_pids() {
+	local target="$1"
+	/bin/busybox ps w | awk -v t="$target" '$5 == t || ($5 == "/bin/sh" && $6 == t) {print $1}'
+}
+
+_kill_target() {
+	local pidfile="$1"
+	local target="$2"
+	if [ -f "$pidfile" ]; then
+		local pid=$(cat "$pidfile" 2>/dev/null)
+		[ -n "$pid" ] && kill "$pid" 2>/dev/null && sleep 1
+		[ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
+		rm -f "$pidfile"
+	fi
+	for p in $(_find_pids "$target"); do
+		[ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
+	done
+}
+
 start() {
-	state=`pgrep -f "/usr/bin/watchtower/watchtower"`
-	if [ ! -z "$state" ]; then
+	if [ "$(uci -q get watchtower.watchtower.watchtower_enable)" != "1" ]; then
+		echo "watchtower is disabled in config."
+		return 0
+	fi
+	local state=$(_find_pids "/usr/bin/watchtower/watchtower")
+	if [ -n "$state" ]; then
 		restart
-	else
-		_log_event "Watchtower service starting"
-		/usr/bin/watchtower/watchtower &
-		if [ "$(uci -q get watchtower.watchtower.realtime_enable)" = "1" ]; then
-			/usr/bin/watchtower/rt_watch.sh &
-		fi
+		return 0
+	fi
+	_log_event "Watchtower service starting"
+	/usr/bin/watchtower/watchtower >/dev/null 2>&1 &
+	echo $! > "$PID_MAIN"
+	if [ "$(uci -q get watchtower.watchtower.realtime_enable)" = "1" ] && [ -x "/usr/bin/watchtower/rt_watch.sh" ]; then
+		/usr/bin/watchtower/rt_watch.sh >/dev/null 2>&1 &
+		echo $! > "$PID_RT"
 	fi
 	echo "watchtower is starting now ..."
 }
 
 stop() {
-	kill -9 `pgrep -f "/usr/bin/watchtower/rt_watch.sh"` 2>/dev/null
-	kill -9 `pgrep -f "/usr/bin/watchtower/watchtower"` 2>/dev/null
+	_kill_target "$PID_RT" "/usr/bin/watchtower/rt_watch.sh"
+	_kill_target "$PID_MAIN" "/usr/bin/watchtower/watchtower"
 	_log_event "Watchtower service stopped"
 	echo "watchtower exit ..."
 }
 
-restart(){
+restart() {
 	stop
 	sleep 1
 	start
