@@ -608,8 +608,9 @@ return baseclass.extend({
 				var upTime = parseInt(parts[3] || '0', 10);
 				var iface = parts[4] || '';
 
-				if ((!name || name.toLowerCase() === 'unknown' || name === '-') && hosts && hosts[mac.toLowerCase()]) {
-					name = hosts[mac.toLowerCase()].name || hosts[mac.toLowerCase()].ipv4 || name;
+				var hostEntry = hosts && (hosts[mac] || hosts[mac.toLowerCase()]);
+				if ((!name || name.toLowerCase() === 'unknown' || name === '-') && hostEntry) {
+					name = hostEntry.name || hostEntry.ipv4 || name;
 				}
 				if (name.toLowerCase() === 'unknown' || name === '-') name = '';
 				if (iface === '-') iface = '';
