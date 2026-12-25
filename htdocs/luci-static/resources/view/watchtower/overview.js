@@ -36,7 +36,6 @@ function getChannelSummary() {
 		'/usr/bin/watchtower/api/telegram.json': 'tg_token',
 		'/usr/bin/watchtower/api/discord.json': 'discord_webhook',
 		'/usr/bin/watchtower/api/ntfy.json': 'ntfy_topic',
-		'/usr/bin/watchtower/api/smtp.json': 'smtp_to',
 		'/usr/bin/watchtower/api/slack.json': 'slack_webhook',
 		'/usr/bin/watchtower/api/mattermost.json': 'mattermost_webhook',
 		'/usr/bin/watchtower/api/bark.json': 'bark_token',
@@ -44,8 +43,17 @@ function getChannelSummary() {
 		'/usr/bin/watchtower/api/ent_wechat.json': 'we_webhook',
 		'/usr/bin/watchtower/api/feishu.json': 'fs_webhook'
 	};
-	var key = credMap[jsonpath];
-	var configured = key ? !!(uci.get('watchtower', 'watchtower', key)) : true;
+	var configured = true;
+	if (jsonpath === '/usr/bin/watchtower/api/smtp.json') {
+		configured = !!(
+			uci.get('watchtower', 'watchtower', 'smtp_server') &&
+			uci.get('watchtower', 'watchtower', 'smtp_to') &&
+			(uci.get('watchtower', 'watchtower', 'smtp_from') || uci.get('watchtower', 'watchtower', 'smtp_user'))
+		);
+	} else {
+		var key = credMap[jsonpath];
+		configured = key ? !!(uci.get('watchtower', 'watchtower', key)) : true;
+	}
 	return { label: _(label), configured: configured };
 }
 
@@ -85,16 +93,23 @@ return view.extend({
 		return Promise.all([
 			callHostHints(),
 			uci.load('watchtower'),
-			common.getServiceStatus(),
+			common.getServiceDetails(),
 			common.readFile('/tmp/watchtower/ipAddress'),
 			common.getRouterTime()
 		]);
 	},
 
 	render: function(data) {
+		var isZh = /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || '');
+		function tr(en, zh) {
+			var t = _(en);
+			if (t === en && isZh && zh) return zh;
+			return isZh ? t.replace(/\bWatchtower\b/gi, '守望哨') : t;
+		}
 		var canWrite = !L.hasViewPermission || L.hasViewPermission();
 		var hosts = data[0] || {};
-		var latestRunning = !!data[2];
+		var latestSvc = data[2] || { mainRunning: false, rtRunning: false, running: false };
+		var latestRunning = !!latestSvc.running;
 		var latestContent = data[3] || '';
 		var latestNow = data[4] || Math.floor(Date.now() / 1000);
 		var filterText = '';
@@ -107,6 +122,7 @@ return view.extend({
 		var missingCredErr = false;
 		var shakeNote = false;
 		var actionInProgress = false;
+		var pollInFlight = false;
 		var countPill = E('span', { 'class': 'pb-count-pill' }, '0');
 		var tableEl = E('table', { 'class': 'table', 'id': 'watchtower_clients_table' });
 
@@ -145,12 +161,13 @@ return view.extend({
 				btn.disabled = true;
 				btn.textContent = _('Refreshing...');
 				Promise.all([
-					common.getServiceStatus(),
+					common.getServiceDetails(),
 					common.readFile('/tmp/watchtower/ipAddress'),
 					uci.load('watchtower'),
 					common.getRouterTime()
 				]).then(function(res) {
-					latestRunning = !!res[0];
+					latestSvc = res[0] || { mainRunning: false, rtRunning: false, running: false };
+					latestRunning = !!latestSvc.running;
 					latestContent = res[1] || '';
 					latestNow = res[3] || latestNow;
 					renderAll(latestRunning, latestContent);
@@ -168,12 +185,6 @@ return view.extend({
 			var dnd = getDndSummary();
 			var clients = common.parseClients(ipAddrContent, hosts, latestNow);
 
-			var ifaces = {};
-			for (var i = 0; i < clients.length; i++) {
-				if (clients[i].iface) ifaces[clients[i].iface] = true;
-			}
-			var ifaceList = Object.keys(ifaces);
-
 			pageBadge.className = 'pb-dot ' + (isRunning ? 'pb-dot-ok' : 'pb-dot-err');
 			pageBadge.textContent = isRunning ? _('Running') : _('Stopped');
 
@@ -184,10 +195,28 @@ return view.extend({
 					.trim();
 			}
 
+			function waitForServiceState(expectRunning, maxAttempts) {
+				var attempt = 0;
+				var limit = maxAttempts || 12;
+				function step() {
+					return new Promise(function(resolve) {
+						window.setTimeout(resolve, attempt === 0 ? 500 : 400);
+					}).then(function() {
+						return common.getServiceDetails();
+					}).then(function(svc) {
+						attempt++;
+						if (!!(svc && svc.running) === !!expectRunning || attempt >= limit)
+							return svc || { mainRunning: false, rtRunning: false, running: false };
+						return step();
+					});
+				}
+				return step();
+			}
+
 			var toggleBtn = E('button', {
 				'type': 'button',
 				'class': 'cbi-button ' + (isRunning ? 'cbi-button-negative' : 'cbi-button-positive'),
-				'disabled': !canWrite ? 'disabled' : null,
+				'disabled': (!canWrite || actionInProgress) ? 'disabled' : null,
 				'click': function(ev) {
 					var btn = ev.currentTarget;
 					var action = isRunning ? 'stop' : 'start';
@@ -202,52 +231,31 @@ return view.extend({
 					actionInProgress = true;
 					btn.disabled = true;
 					btn.textContent = isRunning ? _('Stopping...') : _('Starting...');
+					if (restartBtn) restartBtn.disabled = true;
 					Promise.resolve().then(function() {
 						if (uci.get('watchtower', 'watchtower', 'watchtower_enable') !== nextEnable) {
 							uci.set('watchtower', 'watchtower', 'watchtower_enable', nextEnable);
 							return uci.save().then(function() {
-								return uci.apply().catch(function(err) {
-									if (!err || !/ubus code 5|No data received/i.test(err.message || ''))
-										throw err;
-								});
+								return common.applyUciQuiet(10);
 							});
 						}
 					}).then(function() {
-						return fs.exec('/etc/init.d/watchtower', [action]);
+						return common.setServiceAction(action);
 					}).then(function() {
-						if (action === 'start') {
-							return new Promise(function(resolve) {
-								window.setTimeout(resolve, 900);
-							}).then(function() {
-								return common.getServiceStatus();
-							}).then(function(firstCheck) {
-								if (!firstCheck)
-									return false;
-								return new Promise(function(resolve) {
-									window.setTimeout(resolve, 700);
-								}).then(function() {
-									return common.getServiceStatus();
-								});
-							});
-						}
-						return new Promise(function(resolve) {
-							window.setTimeout(resolve, 450);
-						}).then(function() {
-							return common.getServiceStatus();
-						});
-					}).then(function(runningCheck) {
-						return uci.load('watchtower').then(function() {
-							return runningCheck;
-						});
-					}).then(function(runningCheck) {
-						var running = !!runningCheck;
+						return waitForServiceState(action === 'start', 12);
+					}).then(function(svcCheck) {
+						var running = !!(svcCheck && svcCheck.running);
 						actionInProgress = false;
+						latestSvc = svcCheck || { mainRunning: running, rtRunning: false, running: running };
 						latestRunning = running;
 						if (action === 'start' && !running) {
 							shakeNote = true;
 							setFeedback(_('Service failed to stay running. Please check Settings or Runtime Log.'), 'err');
+						} else if (action === 'stop' && running) {
+							shakeNote = true;
+							setFeedback(_('Service action failed: ') + _('Running'), 'err');
 						} else {
-							setFeedback(running ? _('Watchtower service started.') : _('Watchtower service stopped.'), 'info');
+							setFeedback(running ? tr('Watchtower service started.', '守望哨服务已启动。') : tr('Watchtower service stopped.', '守望哨服务已停止。'), 'ok');
 						}
 						renderAll(latestRunning, latestContent);
 					}).catch(function(err) {
@@ -263,22 +271,26 @@ return view.extend({
 				'type': 'button',
 				'class': 'cbi-button cbi-button-neutral',
 				'style': isRunning ? '' : 'display:none;',
-				'disabled': !canWrite ? 'disabled' : null,
+				'disabled': (!canWrite || actionInProgress) ? 'disabled' : null,
 				'click': function(ev) {
 					var btn = ev.currentTarget;
+					actionInProgress = true;
 					btn.disabled = true;
 					btn.textContent = _('Restarting...');
-					fs.exec('/etc/init.d/watchtower', ['restart']).then(function() {
-						return new Promise(function(resolve) {
-							window.setTimeout(resolve, 350);
-						});
-					}).then(function() {
-						return common.getServiceStatus();
-					}).then(function(running) {
+					if (toggleBtn) toggleBtn.disabled = true;
+					common.setServiceAction('restart').then(function() {
+						return waitForServiceState(true, 12);
+					}).then(function(svc) {
+						var running = !!(svc && svc.running);
+						actionInProgress = false;
+						latestSvc = svc || { mainRunning: running, rtRunning: false, running: running };
 						latestRunning = running;
-						setFeedback(running ? _('Watchtower service restarted.') : _('Service failed to stay running. Please check Settings or Runtime Log.'), running ? 'info' : 'err');
+						if (!latestRunning) shakeNote = true;
+						setFeedback(latestRunning ? tr('Watchtower service restarted.', '守望哨服务已重启。') : _('Service failed to stay running. Please check Settings or Runtime Log.'), latestRunning ? 'ok' : 'err');
 						renderAll(latestRunning, latestContent);
 					}).catch(function(err) {
+						actionInProgress = false;
+						shakeNote = true;
 						setFeedback(_('Failed to restart service: ') + formatErr(err), 'err');
 						renderStatusPanel(latestRunning, latestContent);
 					});
@@ -295,7 +307,7 @@ return view.extend({
 					btn.disabled = true;
 					btn.textContent = _('Sending...');
 					fs.exec('/usr/bin/watchtower/watchtower', ['test']).then(function() {
-						setFeedback(_('Test message triggered. Check log or client for details.'), 'info');
+						setFeedback(_('Test message triggered. Check log or client for details.'), 'ok');
 						renderStatusPanel(latestRunning, latestContent);
 					}).catch(function(err) {
 						setFeedback(_('Failed to trigger test: ') + formatErr(err), 'err');
@@ -307,19 +319,29 @@ return view.extend({
 				}
 			}, _('Send Test'));
 
-			var runningStatusLabel = _('Running Status');
-			if (runningStatusLabel === 'Running Status' && /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || ''))
-				runningStatusLabel = '运行状态';
+			var rtOn = uci.get('watchtower', 'watchtower', 'realtime_enable') === '1';
+			var ouiMode = uci.get('watchtower', 'watchtower', 'oui_data');
+			if (ouiMode == null || ouiMode === '') ouiMode = '0';
+			var ouiLabels = {
+				'off': tr('Disabled', '已禁用'),
+				'0': tr('Built-in Initial DB', '内置初始库'),
+				'1': tr('Lite Auto-Update', '自动精简库'),
+				'2': tr('Full Auto-Update', '自动完整库'),
+				'3': tr('On-Demand Cache', '按需联网缓存')
+			};
+			var ouiLabel = ouiLabels[ouiMode] || ouiLabels['0'];
 
 			var cards = E('div', { 'class': 'pb-summary-grid pb-grid-3' }, [
 				E('div', { 'class': 'pb-card ' + (isRunning ? 'pb-card-ok' : 'pb-card-err') }, [
 					E('div', { 'class': 'pb-card-head' }, [
-						E('span', { 'class': 'pb-card-title' }, runningStatusLabel),
+						E('span', { 'class': 'pb-card-title' }, tr('Running Status', '运行状态')),
 						E('span', { 'class': 'pb-dot ' + (isRunning ? 'pb-dot-ok' : 'pb-dot-err') }, isRunning ? _('Running') : _('Stopped'))
 					]),
 					E('div', { 'class': 'pb-card-body' }, [
-						E('div', { 'class': 'pb-card-main' }, isRunning ? _('Active') : _('Inactive')),
-						E('div', { 'class': 'pb-card-sub' }, _('Interval: %ss').format(sleeptime))
+						E('div', { 'class': 'pb-card-main' }, isRunning ? tr('Daemon Active', '守护进程正常') : tr('Service Inactive', '服务未启动')),
+						E('div', { 'class': 'pb-card-foot' }, [
+							E('span', { 'class': 'pb-card-sub' }, _('Interval: %ss').format(sleeptime))
+						])
 					])
 				]),
 				E('div', { 'class': 'pb-card ' + (channel.configured ? 'pb-card-info' : 'pb-card-warn') }, [
@@ -329,8 +351,9 @@ return view.extend({
 					]),
 					E('div', { 'class': 'pb-card-body' }, [
 						E('div', { 'class': 'pb-card-main' }, channel.label),
-						E('div', { 'class': 'pb-card-sub' }, [
-							E('a', { 'href': L.url('admin/services/watchtower/setting') }, _('Configure →'))
+						E('div', { 'class': 'pb-card-foot' }, [
+							E('span', { 'class': 'pb-card-sub' }, channel.configured ? tr('Credentials ready', '凭据已就绪') : tr('Credentials missing', '缺少必填凭据')),
+							E('a', { 'class': 'pb-card-action', 'href': L.url('admin/services/watchtower/setting') }, _('Configure →'))
 						])
 					])
 				]),
@@ -341,7 +364,9 @@ return view.extend({
 					]),
 					E('div', { 'class': 'pb-card-body' }, [
 						E('div', { 'class': 'pb-card-main' }, dnd.main),
-						E('div', { 'class': 'pb-card-sub' }, dnd.sub)
+						E('div', { 'class': 'pb-card-foot' }, [
+							E('span', { 'class': 'pb-card-sub' }, dnd.sub)
+						])
 					])
 				])
 			]);
@@ -349,13 +374,36 @@ return view.extend({
 			if (channel.configured)
 				missingCredErr = false;
 
-			var feedbackEl = feedbackText
-				? E('div', { 'class': 'pb-note ' + (feedbackType === 'err' ? 'pb-note-err' + (shakeNote ? ' pb-note-shake' : '') : (feedbackType === 'info' ? 'pb-note-info' : '')) }, feedbackText)
-				: null;
+			var bannerState = 'ok';
+			var bannerText = '';
+			if (feedbackText) {
+				bannerState = feedbackType === 'err' ? 'err' : (feedbackType === 'warn' ? 'warn' : (feedbackType === 'ok' ? 'ok' : 'info'));
+				bannerText = feedbackText;
+			} else if (enabled && !latestSvc.mainRunning) {
+				bannerState = 'err';
+				bannerText = tr('Service is enabled in config but main daemon is not running. Check Runtime Log or restart service.', '配置已启用但主守护进程未运行，请查看运行日志或重启服务。');
+			} else if (!isRunning) {
+				bannerState = 'err';
+				bannerText = tr('Watchtower service is currently stopped. Click Start Service above to begin monitoring.', '守望哨服务当前已停止，点击右上角「启动服务」即可开始监控与推送。');
+			} else if (!channel.configured || missingCredErr) {
+				bannerState = 'warn';
+				bannerText = _('Selected push channel is missing credentials. Please complete the configuration in Settings.');
+			} else if (rtOn && !latestSvc.rtRunning) {
+				bannerState = 'warn';
+				bannerText = tr('Instant Event Push is enabled, but the real-time listener (rt) is not running. Try restarting service.', '已开启即时事件推送，但实时监听进程 (rt) 未运行，建议重启服务恢复。');
+			} else {
+				bannerState = 'ok';
+				bannerText = tr(
+					'Service running normally · %s online device(s) · OUI: %s',
+					'系统运行正常 · 当前在线设备 %s 台 · OUI 库：%s'
+				).format(clients.length, ouiLabel);
+			}
 
-			var noteEl = (!feedbackEl && !channel.configured)
-				? E('div', { 'class': 'pb-note' + (missingCredErr ? ' pb-note-err' : '') + (shakeNote ? ' pb-note-shake' : '') }, _('Selected push channel is missing credentials. Please complete the configuration in Settings.'))
-				: null;
+			var bannerCls = 'pb-status-banner pb-banner-' + bannerState + (shakeNote ? ' pb-note-shake' : '');
+			var bannerEl = E('div', { 'class': bannerCls, 'role': 'status' }, [
+				E('span', { 'class': 'pb-banner-dot' }),
+				E('span', {}, bannerText)
+			]);
 
 			var shouldShake = shakeNote;
 			shakeNote = false;
@@ -368,9 +416,8 @@ return view.extend({
 					E('div', { 'class': 'pb-toolbar' }, [ toggleBtn, restartBtn, testBtn ])
 				]),
 				cards,
-				feedbackEl,
-				noteEl
-			].filter(Boolean));
+				bannerEl
+			]);
 
 			if (shouldShake) {
 				var shakeTarget = statusPanelNode.querySelector('.pb-note-shake');
@@ -412,13 +459,13 @@ return view.extend({
 					E('td', { 'class': 'td pb-muted', 'colspan': 6 },
 						filterText
 							? _('No matching devices found.')
-							: _('No online devices detected currently or Watchtower service is not running.'))
+							: tr('No online devices detected currently or Watchtower service is not running.', '暂无在线设备或守望哨服务未启动。'))
 				]));
 			} else {
 				for (var j = 0; j < filtered.length; j++) {
 					var c = filtered[j];
 					rows.push(E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td', 'data-title': _('Hostname') }, [ E('strong', {}, c.name) ]),
+						E('td', { 'class': 'td', 'data-title': _('Hostname') }, [ E('strong', { 'class': 'pb-ellipsis', 'title': c.name }, c.name) ]),
 						E('td', { 'class': 'td pb-nowrap', 'data-title': _('MAC Address') }, [ E('code', {}, c.mac) ]),
 						E('td', { 'class': 'td pb-nowrap', 'data-title': _('IP Address') }, c.ip || _('Not detected')),
 						E('td', { 'class': 'td pb-nowrap' + (c.iface ? '' : ' pb-muted'), 'data-title': _('Interface') }, c.iface || _('Not detected')),
@@ -441,30 +488,35 @@ return view.extend({
 		renderAll(latestRunning, latestContent);
 
 		poll.add(function() {
-			if (!document.getElementById('pb_status_panel') || actionInProgress) return;
+			if (!document.getElementById('pb_status_panel') || document.hidden || actionInProgress || pollInFlight) return;
+			pollInFlight = true;
 			return Promise.all([
-				common.getServiceStatus(),
+				common.getServiceDetails(),
 				common.readFile('/tmp/watchtower/ipAddress'),
-				uci.load('watchtower'),
 				common.getRouterTime()
 			]).then(function(res) {
 				if (actionInProgress) return;
-				latestRunning = !!res[0];
+				latestSvc = res[0] || { mainRunning: false, rtRunning: false, running: false };
+				latestRunning = !!latestSvc.running;
 				latestContent = res[1] || '';
-				latestNow = res[3] || latestNow;
+				latestNow = res[2] || latestNow;
 				if (document.getElementById('pb_status_panel')) {
 					renderAll(latestRunning, latestContent);
 				}
+			}).finally(function() {
+				pollInFlight = false;
 			});
 		}, 5);
 
 		return E('div', { 'class': 'cbi-map' }, [
 			common.injectStyles(),
-			E('h2', { 'class': 'pb-page-title', 'name': 'content' }, [
-				_('Watchtower'),
-				pageBadge
+			E('div', { 'class': 'pb-title-box' }, [
+				E('h2', { 'class': 'pb-page-title', 'name': 'content' }, [
+					tr('Watchtower', '守望哨'),
+					pageBadge
+				]),
+				E('div', { 'class': 'cbi-map-descr' }, tr('Watchtower pushes router alerts, device status, and logs to your preferred notification channels.', '守望哨可将路由器告警、设备状态和运行日志推送至你偏好的通知渠道。'))
 			]),
-			E('div', { 'class': 'cbi-map-descr' }, _('Watchtower pushes router alerts, device status, and logs to your preferred notification channels.')),
 			statusPanelNode,
 			E('div', { 'class': 'pb-tables-box' }, [
 				E('div', { 'class': 'pb-header-bar' }, [
@@ -474,7 +526,7 @@ return view.extend({
 					]),
 					E('div', { 'class': 'pb-toolbar' }, [ searchInput, refreshBtn ])
 				]),
-				E('div', { 'class': 'pb-panel-body' }, [ tableEl ])
+				E('div', { 'class': 'pb-panel-body', 'tabindex': '0', 'role': 'region', 'aria-label': _('Online Devices') }, [ tableEl ])
 			])
 		]);
 	},

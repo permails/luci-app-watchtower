@@ -17,7 +17,6 @@ define Package/$(PKG_NAME)/conffiles
 /usr/bin/watchtower/api/diy.json
 /usr/bin/watchtower/api/ipv4.list
 /usr/bin/watchtower/api/ipv6.list
-/usr/bin/watchtower/api/ip_blacklist
 /usr/bin/watchtower/api/known_macs
 endef
 

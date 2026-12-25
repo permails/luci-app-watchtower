@@ -1,69 +1,83 @@
 #!/bin/sh /etc/rc.common
 # Author: permails <logo@permails.com>
 
+USE_PROCD=1
+
 START=99
 STOP=10
 
-PID_MAIN="/var/run/watchtower.pid"
-PID_RT="/var/run/watchtower_rt.pid"
-
 _log_event() {
-	local dbg=$(uci -q get watchtower.watchtower.debuglevel)
+	local dbg
+	dbg=$(uci -q get watchtower.watchtower.debuglevel)
 	[ "$dbg" = "0" ] && return
-	mkdir -p /tmp/watchtower
-	echo "$(date '+%Y-%m-%d %H:%M:%S') [Service] $1" >> /tmp/watchtower/watchtower.log
+	logger -t watchtower -p daemon.info "[Service] $1"
 }
 
-_find_pids() {
-	local target="$1"
-	/bin/busybox ps w | awk -v t="$target" '$5 == t || ($5 == "/bin/sh" && $6 == t) || ($6 == "/bin/sh" && $7 == t) {print $1}'
-}
-
-_kill_target() {
-	local pidfile="$1"
-	local target="$2"
-	if [ -f "$pidfile" ]; then
-		local pid=$(cat "$pidfile" 2>/dev/null)
-		[ -n "$pid" ] && kill "$pid" 2>/dev/null && sleep 1
-		[ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
-		rm -f "$pidfile"
-	fi
-	for p in $(_find_pids "$target"); do
-		[ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
+_cleanup_legacy() {
+	local p
+	for p in $(/bin/busybox ps w | awk '
+		($5 == "logread" && $6 == "-f") ||
+		($5 == "/bin/sh" && ($6 == "/usr/bin/watchtower/rt_watch.sh" || ($6 == "/usr/bin/watchtower/watchtower" && $7 == ""))) ||
+		($6 == "/bin/sh" && ($7 == "/usr/bin/watchtower/rt_watch.sh" || ($7 == "/usr/bin/watchtower/watchtower" && $8 == ""))) {
+			print $1
+		}'); do
+		[ "$p" != "$$" ] && kill "$p" 2>/dev/null
 	done
+	rm -f /var/run/watchtower.pid /var/run/watchtower_rt.pid /tmp/watchtower/rt_logread.fifo
+	rm -rf /tmp/watchtower/*.lock /tmp/watchtower/*.lock.d
 }
 
-start() {
-	if [ "$(uci -q get watchtower.watchtower.watchtower_enable)" != "1" ]; then
+start_service() {
+	config_load watchtower
+	local enabled realtime
+	config_get enabled watchtower watchtower_enable "0"
+	if [ "$enabled" != "1" ]; then
+		/usr/bin/watchtower/watchtower cron_sync >/dev/null 2>&1
 		echo "watchtower is disabled in config."
 		return 0
 	fi
-	local state=$(_find_pids "/usr/bin/watchtower/watchtower")
-	if [ -n "$state" ]; then
-		restart
-		return 0
-	fi
+	config_get realtime watchtower realtime_enable "0"
+
 	_log_event "Watchtower service starting"
-	/usr/bin/watchtower/watchtower >/dev/null 2>&1 &
-	echo $! > "$PID_MAIN"
-	if [ "$(uci -q get watchtower.watchtower.realtime_enable)" = "1" ] && [ -x "/usr/bin/watchtower/rt_watch.sh" ]; then
-		/usr/bin/watchtower/rt_watch.sh >/dev/null 2>&1 &
-		echo $! > "$PID_RT"
+
+	procd_open_instance main
+	procd_set_param command /bin/sh /usr/bin/watchtower/watchtower
+	procd_set_param respawn 3600 5 3
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	if [ "$realtime" = "1" ] && [ -x "/usr/bin/watchtower/rt_watch.sh" ]; then
+		procd_open_instance rt
+		procd_set_param command /bin/sh /usr/bin/watchtower/rt_watch.sh
+		procd_set_param respawn 3600 5 3
+		procd_set_param stdout 1
+		procd_set_param stderr 1
+		procd_close_instance
 	fi
+
 	echo "watchtower is starting now ..."
 }
 
-stop() {
-	_kill_target "$PID_RT" "/usr/bin/watchtower/rt_watch.sh"
-	_kill_target "$PID_MAIN" "/usr/bin/watchtower/watchtower"
-	rm -rf /tmp/watchtower/*.lock /tmp/watchtower/watchtower.lock.d
+stop_service() {
+	_cleanup_legacy
+	local ctmp="/tmp/watchtower/cron.stop.tmp"
+	if crontab -l 2>/dev/null | grep -q "/usr/bin/watchtower/watchtower"; then
+		mkdir -p /tmp/watchtower
+		crontab -l 2>/dev/null | grep -v "/usr/bin/watchtower/watchtower" > "$ctmp" || : > "$ctmp"
+		crontab "$ctmp" 2>/dev/null
+		rm -f "$ctmp"
+		/etc/init.d/cron restart >/dev/null 2>&1
+	fi
 	_log_event "Watchtower service stopped"
 	echo "watchtower exit ..."
 }
 
-restart() {
+reload_service() {
 	stop
-	sleep 1
 	start
-	echo "restarted."
+}
+
+service_triggers() {
+	procd_add_reload_trigger "watchtower"
 }

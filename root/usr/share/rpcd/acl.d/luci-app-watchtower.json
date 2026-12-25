@@ -5,18 +5,20 @@
 			"uci": [ "watchtower" ],
 			"file": {
 				"/bin/busybox": [ "exec" ],
-				"/tmp/watchtower/watchtower.log": [ "read" ],
+				"/sbin/logread": [ "exec" ],
+				"/usr/bin/watchtower/oui.sh": [ "exec" ],
 				"/tmp/watchtower/ipAddress": [ "read" ],
 				"/tmp/watchtower/soc_tmp": [ "read" ],
 				"/tmp/watchtower/soc_detail": [ "read" ],
 				"/usr/bin/watchtower/api/diy.json": [ "read" ],
 				"/usr/bin/watchtower/api/ipv4.list": [ "read" ],
 				"/usr/bin/watchtower/api/ipv6.list": [ "read" ],
-				"/usr/bin/watchtower/api/ip_blacklist": [ "read" ],
 				"/usr/bin/watchtower/api/known_macs": [ "read" ]
 			},
 			"ubus": {
 				"luci": [ "getInitList" ],
+				"log": [ "read" ],
+				"service": [ "list" ],
 				"network.interface": [ "dump", "status" ],
 				"luci-rpc": [ "getNetworkDevices", "getHostHints" ]
 			}
@@ -26,11 +28,10 @@
 			"file": {
 				"/etc/init.d/watchtower": [ "exec" ],
 				"/usr/bin/watchtower/watchtower": [ "exec" ],
-				"/tmp/watchtower/watchtower.log": [ "write" ],
+				"/usr/bin/watchtower/oui.sh": [ "exec" ],
 				"/usr/bin/watchtower/api/diy.json": [ "write" ],
 				"/usr/bin/watchtower/api/ipv4.list": [ "write" ],
 				"/usr/bin/watchtower/api/ipv6.list": [ "write" ],
-				"/usr/bin/watchtower/api/ip_blacklist": [ "write" ],
 				"/usr/bin/watchtower/api/known_macs": [ "write" ]
 			},
 			"ubus": {

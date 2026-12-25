@@ -11,8 +11,9 @@
 
 - **Web Interface**: Modern LuCI JavaScript (LuCI JS) client-side views (`overview.js`, `setting.js`, `log.js`) with shared helpers and Light/Dark adaptive styling (`htdocs/luci-static/resources/watchtower/common.js`), compatible with OpenWrt 23.05, 24.10, and 25.x / snapshot builds.
 - **Backend Daemon & Real-Time Watcher**:
-  - Main daemon: `/usr/bin/watchtower/watchtower` managed by `/etc/init.d/watchtower`.
-  - Real-time event listener: `/usr/bin/watchtower/rt_watch.sh` (logread / DHCP) and `/etc/hotplug.d/iface/99-watchtower` (WAN interface events) for sub-2-second instant alerts.
+  - Main daemon: `/usr/bin/watchtower/watchtower` managed by `/etc/init.d/watchtower` (`USE_PROCD=1`).
+  - OUI Manager: `/usr/bin/watchtower/oui.sh` with compressed built-in initial database (`/usr/bin/watchtower/api/oui_builtin.tsv.gz`).
+  - Real-time event listener: `/usr/bin/watchtower/rt_watch.sh` (`logread` login alerts) and `/etc/hotplug.d/iface/99-watchtower` (WAN interface events).
 - **Configuration Management**: Unified Configuration Interface (`/etc/config/watchtower`) with `ucitrack` integration (`/etc/uci-defaults/luci-watchtower`).
 - **Access Control**: Least-privilege `rpcd` ACL (`/usr/share/rpcd/acl.d/luci-app-watchtower.json`) with read/write separation and LuCI view permission checks.
 - **Menu Hierarchy**: Declarative JSON menu registration (`/usr/share/luci/menu.d/luci-app-watchtower.json`).
@@ -32,10 +33,8 @@
 - **WeCom / WeChat Work** (Bot Webhook and Enterprise Application)
 - **Feishu / Lark** (Custom Robot Webhook)
 - **Bark** (iOS Push Notification Service and Self-Hosted Servers)
-- **PushPlus** (WeChat Official Account & Topic Broadcast)
-- **PushDeer** (Cloud and Self-Hosted Servers)
 - **ntfy** (Topic-based Push Notifications & Self-Hosted Servers)
-- **Email (SMTP)** (Native TLS/STARTTLS SMTP dispatch via `openssl`)
+- **Email (SMTP)** (Native SSL/TLS, STARTTLS, or plain SMTP dispatch via `curl`)
 - **Custom JSON Webhook** (Configurable request payload template via `/usr/bin/watchtower/api/diy.json`)
 
 ---
@@ -45,28 +44,24 @@
 ### 1. Client Presence and Lifecycle Tracking
 - Active ARP probing (`iputils-arping`) to track device connect/disconnect events without false positives caused by 802.11 power-save sleep states.
 - Configurable online/offline debounce timers and retry limits.
-- Real-time client status viewer with hostname resolution, MAC vendor matching, physical interface mapping, and connection uptime counters.
+- Real-time client status viewer with hostname resolution, layered MAC vendor matching (built-in offline initial OUI DB + configurable scheduled/manual/custom-URL updates & per-MAC online cache), physical interface mapping, and connection uptime counters.
 - Device alias mapping (`XX:XX:XX:XX:XX:XX-AliasName`).
 
 ### 2. Instant Event Push & WAN Monitoring
-- Optional **Instant Push** master switch (`realtime_enable`) delivering WAN IP changes, Web/SSH logins, and new device arrivals within 2 seconds via system events instead of polling.
+- Optional **Instant Push** accelerator (`realtime_enable`) delivering WAN IP changes and Web/SSH logins immediately via system events instead of polling (client presence continues to follow the detection interval).
 - Public and interface-bound IPv4/IPv6 change tracking (`ubus` / `ip addr` or external HTTP endpoint querying), with CGNAT mismatch warnings.
 
 ### 3. System Health and Telemetry
 - CPU load average monitoring against configurable thresholds.
 - SoC temperature monitoring (auto-detecting `/sys/class/thermal` & `/sys/class/hwmon`, custom command, or remote Proxmox VE sensors over SSH key authentication) with live sensor testing in LuCI.
 
-### 4. Traffic Accounting and Anomaly Alerts
-- Per-device bandwidth throughput monitoring via `wrtbwmon` / `nlbwmon`.
-- Threshold-based abnormal traffic detection with device-specific watchlists and automated midnight counter reset.
-
-### 5. Security and Intrusion Auditing
+### 4. Security and Intrusion Auditing
 - Real-time log monitoring for unauthorized Web (LuCI) and SSH (Dropbear) authentication attempts.
-- Threshold-based brute-force detection with automated temporary or permanent IP blocking via `ipset` / `iptables` and whitelist protection.
+- Threshold-based brute-force login failure alerts with IP whitelist protection.
 
-### 6. Scheduled Reporting, DND & Unattended Watchdog
-- Configurable cron-based status reports and dual-mode Do Not Disturb (suspended or silent queue) with MAC presence/absence triggers.
-- Automatic network connectivity detection and recovery routines (interface reset, PPPoE redial, firewall restart, or scheduled reboot).
+### 5. Scheduled Reporting, DND & Unattended Watchdog
+- Configurable cron-based status reports and dual-mode Do Not Disturb (suspended or silent mode) with MAC presence/absence triggers.
+- Automatic network connectivity detection and recovery routines (PPPoE/WAN redial or scheduled reboot).
 
 ---
 
@@ -79,8 +74,6 @@
 - `openssl-util` (SMTP TLS/STARTTLS email dispatch)
 
 ### Optional Dependencies
-- `wrtbwmon` or `nlbwmon` (Per-client traffic measurement)
-- `ipset` and `iptables` (Automated login attack mitigation)
 - `openssh-client` (Remote PVE hardware telemetry polling)
 
 ---
@@ -122,8 +115,8 @@
 
 2. Set appropriate permissions:
    ```sh
-   chmod 755 /usr/bin/watchtower/watchtower /usr/bin/watchtower/rt_watch.sh /usr/bin/watchtower/i18n.sh /etc/init.d/watchtower
-   chmod 644 /www/luci-static/resources/view/watchtower/*.js /www/luci-static/resources/watchtower/*.js
+   chmod 755 /usr/bin/watchtower/watchtower /usr/bin/watchtower/oui.sh /usr/bin/watchtower/rt_watch.sh /usr/bin/watchtower/i18n.sh /etc/init.d/watchtower /etc/hotplug.d/iface/99-watchtower
+   chmod 644 /www/luci-static/resources/view/watchtower/*.js /www/luci-static/resources/watchtower/*.js /usr/bin/watchtower/api/oui_builtin.tsv.gz
    chmod 644 /usr/share/luci/menu.d/luci-app-watchtower.json /usr/share/rpcd/acl.d/luci-app-watchtower.json
    ```
 
@@ -147,6 +140,10 @@ Primary configuration parameters are stored in `/etc/config/watchtower`:
 | `watchtower_enable` | boolean | `0` | Master switch for the Watchtower background daemon. |
 | `realtime_enable` | boolean | `0` | Master switch for sub-2s event-driven Instant Push. |
 | `sleeptime` | integer | `60` | Detection cycle polling interval in seconds (minimum `10`). |
+| `oui_data` | string | `0` | OUI mode: `off` (disabled), `0` (built-in), `1` (lite), `2` (full), `3` (on-demand cache). |
+| `oui_update_cycle` | string | `30` | OUI auto-update policy (`0` manual, `7`/`30` days, `startup`). |
+| `oui_source` | string | `ieee` | OUI update source (`ieee` official or `custom` URL). |
+| `oui_dir` | boolean | `0` | Store updated/cached OUI data in RAM (`/tmp`) instead of flash. |
 | `jsonpath` | string | - | Path to the active provider API descriptor JSON. |
 | `watchtower_ipv4` | string | `0` | IPv4 monitoring: `0` (disabled), `1` (interface), `2` (HTTP URL). |
 | `watchtower_ipv6` | string | `0` | IPv6 monitoring: `0` (disabled), `1` (interface), `2` (HTTP URL). |
