@@ -759,6 +759,7 @@ var _STYLE_LINES = [
 			'#modal_overlay > .modal > h4,',
 			'#modal_overlay > .modal.cbi-modal > h4 {',
 			'  margin: -18px -22px 16px -22px; padding: 14px 22px;',
+			'  width: auto !important; max-width: none !important; box-sizing: border-box;',
 			'  border-radius: 10px 10px 0 0;',
 			'  background: var(--background-color-medium);',
 			'  border-bottom: 1px solid var(--border-color-low);',
@@ -856,11 +857,27 @@ var _STYLE_LINES = [
 _ensureStyles();
 
 return baseclass.extend({
+	createRequestGate: function () {
+		var seq = 0;
+		return {
+			next: function () {
+				seq += 1;
+				return seq;
+			},
+			isLatest: function (ticket) {
+				return ticket === seq;
+			},
+			invalidate: function () {
+				seq += 1;
+				return seq;
+			}
+		};
+	},
+
 	readFile: function (path) {
-		return fs.read_direct(path).catch(function () {
-			return fs.read(path).then(function (res) {
-				return (res && typeof res.data === 'string') ? res.data : '';
-			});
+		return fs.read(path).then(function (res) {
+			if (typeof res === 'string') return res;
+			return (res && typeof res.data === 'string') ? res.data : '';
 		}).catch(function () {
 			return '';
 		});
@@ -880,12 +897,10 @@ return baseclass.extend({
 			return { mainRunning: mainRunning, rtRunning: rtRunning, running: mainRunning || anyRunning };
 		}).catch(function () {
 			return fs.exec_direct('/bin/busybox', ['ps']).then(function (res) {
-				if (!res) return { mainRunning: false, rtRunning: false, running: false };
+				if (!res) throw new Error('Empty process list response');
 				var main = /\/usr\/bin\/watchtower\/watchtower(?:\s*$)/m.test(res);
 				var rt = /\/usr\/bin\/watchtower\/rt_watch\.sh(?:\s*$)/m.test(res);
 				return { mainRunning: main, rtRunning: rt, running: main || rt };
-			}).catch(function () {
-				return { mainRunning: false, rtRunning: false, running: false };
 			});
 		});
 	},

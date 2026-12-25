@@ -48,32 +48,33 @@ function readWatchtowerLogs() {
 				var sev = 'INFO';
 				if (/\b(?:daemon|user|authpriv)\.(?:err|crit|alert|emerg)\b/i.test(line)) sev = 'ERR';
 				else if (/\b(?:daemon|user|authpriv)\.warn\b/i.test(line)) sev = 'WARN';
+				else if (/\b(?:daemon|user|authpriv)\.notice\b/i.test(line)) sev = 'NOTICE';
+				else if (/\b(?:daemon|user|authpriv)\.debug\b/i.test(line)) sev = 'DEBUG';
 				line = line.replace(/\s+(?:daemon|user|authpriv|local\d+)\.\w+\s+watchtower(?:\[\d+\])?:\s*/i, ' [' + sev + '] ');
 				out.push(line);
 			}
 			return out;
-		}).catch(function () {
-			return [];
 		});
 	});
 }
 
 return view.extend({
 	load: function () {
-		return readWatchtowerLogs();
+		return readWatchtowerLogs().then(function (lines) {
+			return { lines: lines, error: null };
+		}).catch(function (err) {
+			return { lines: [], error: err || new Error('Log read failed') };
+		});
 	},
 
-	render: function (logLines) {
-		var isZh = /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || '');
-		function tr(en, zh) {
-			var t = _(en);
-			if (t === en && isZh && zh) return zh;
-			return isZh ? t.replace(/\bWatchtower\b/gi, '守望哨') : t;
-		}
-		var lines = Array.isArray(logLines) ? logLines : [];
+	render: function (logState) {
+		var initial = Array.isArray(logState) ? { lines: logState, error: null } : (logState || { lines: [], error: null });
+		var lines = Array.isArray(initial.lines) ? initial.lines : [];
+		var loadError = !!initial.error;
 		var filterText = '';
 		var filterLevel = '';
 		var pollInFlight = false;
+		var reqGate = common.createRequestGate();
 
 		var countPill = E('span', { 'class': 'pb-count-pill' }, '0');
 		var logTextarea = E('textarea', {
@@ -90,16 +91,18 @@ return view.extend({
 		});
 
 		var levelSelect = E('select', {
-			'aria-label': tr('Log Level', '日志级别'),
+			'aria-label': _('Log Level'),
 			'change': function (ev) {
 				filterLevel = ev.target.value || '';
 				renderLog(false);
 			}
 		}, [
-			E('option', { 'value': '' }, tr('All Levels', '全部级别')),
+			E('option', { 'value': '' }, _('All Levels')),
 			E('option', { 'value': 'ERR' }, 'ERR'),
 			E('option', { 'value': 'WARN' }, 'WARN'),
-			E('option', { 'value': 'INFO' }, 'INFO')
+			E('option', { 'value': 'NOTICE' }, 'NOTICE'),
+			E('option', { 'value': 'INFO' }, 'INFO'),
+			E('option', { 'value': 'DEBUG' }, 'DEBUG')
 		]);
 
 		var filterInput = E('input', {
@@ -119,10 +122,18 @@ return view.extend({
 			logTextarea.scrollTop = logTextarea.scrollHeight;
 		}
 
+		function matchesLevel(line, level) {
+			if (!level) return true;
+			if (level === 'ERR') {
+				return /\[(?:EMERG|ALERT|CRIT|ERR)\]/.test(line);
+			}
+			return line.indexOf('[' + level + ']') !== -1;
+		}
+
 		function renderLog(forceScroll) {
 			var wasAtBottom = forceScroll || isNearBottom();
 			var matched = lines.filter(function (line) {
-				if (filterLevel && line.indexOf('[' + filterLevel + ']') === -1)
+				if (!matchesLevel(line, filterLevel))
 					return false;
 				if (filterText && line.toLowerCase().indexOf(filterText) === -1)
 					return false;
@@ -133,7 +144,9 @@ return view.extend({
 				? (matched.length + ' / ' + lines.length)
 				: String(lines.length);
 
-			if (lines.length === 0) {
+			if (loadError && lines.length === 0) {
+				logTextarea.value = _('Failed to load logs. Retrying automatically...');
+			} else if (lines.length === 0) {
 				logTextarea.value = _('Log is empty.');
 			} else if (matched.length === 0) {
 				logTextarea.value = _('No matching log entries.');
@@ -152,11 +165,19 @@ return view.extend({
 			'click': function (ev) {
 				var btn = ev.currentTarget;
 				var orig = btn.textContent;
+				var ticket = reqGate.next();
 				btn.disabled = true;
 				btn.textContent = _('Refreshing...');
 				readWatchtowerLogs().then(function (nextLines) {
+					if (!reqGate.isLatest(ticket)) return;
+					loadError = false;
 					lines = Array.isArray(nextLines) ? nextLines : [];
 					renderLog(false);
+				}).catch(function () {
+					if (!reqGate.isLatest(ticket)) return;
+					loadError = true;
+					renderLog(false);
+					common.showToast(_('Failed to refresh logs. Retrying automatically.'), 'error');
 				}).finally(function () {
 					btn.disabled = false;
 					btn.textContent = orig;
@@ -185,9 +206,19 @@ return view.extend({
 			if (!autoRefreshCheckbox.checked || document.hidden || pollInFlight || !document.getElementById('watchtower_log_textarea'))
 				return;
 			pollInFlight = true;
+			var ticket = reqGate.next();
 			return readWatchtowerLogs().then(function (nextLines) {
+				if (!reqGate.isLatest(ticket)) return;
+				loadError = false;
 				lines = Array.isArray(nextLines) ? nextLines : [];
 				renderLog(false);
+			}).catch(function () {
+				if (!reqGate.isLatest(ticket)) return;
+				if (!loadError) {
+					loadError = true;
+					renderLog(false);
+					common.showToast(_('Failed to refresh logs. Retrying automatically.'), 'error');
+				}
 			}).finally(function () {
 				pollInFlight = false;
 			});
@@ -196,8 +227,8 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			common.injectStyles(),
 			E('div', { 'class': 'pb-title-box' }, [
-				E('h2', { 'class': 'pb-page-title', 'name': 'content' }, tr('Watchtower Log', '守望哨日志')),
-				E('div', { 'class': 'cbi-map-descr' }, tr('Displays real-time logs and status records produced by Watchtower.', '展示守望哨实时产生的运行日志与状态记录。'))
+				E('h2', { 'class': 'pb-page-title', 'name': 'content' }, _('Watchtower Log')),
+				E('div', { 'class': 'cbi-map-descr' }, _('Displays real-time logs and status records produced by Watchtower.'))
 			]),
 			E('div', { 'class': 'pb-panel' }, [
 				E('div', { 'class': 'pb-log-card' }, [

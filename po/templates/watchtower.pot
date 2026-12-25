@@ -25,7 +25,7 @@ msgstr ""
 msgid "3. Other Devices Policy"
 msgstr ""
 
-msgid "<br/>Sends every * hours starting from 00:00"
+msgid "Sends every * hours starting from 00:00"
 msgstr ""
 
 msgid "Action"
@@ -1079,4 +1079,13 @@ msgid "ntfy Topic"
 msgstr ""
 
 msgid "s"
+msgstr ""
+
+msgid "Failed to load logs. Retrying automatically..."
+msgstr ""
+
+msgid "Failed to refresh logs. Retrying automatically."
+msgstr ""
+
+msgid "Failed to refresh status. Will retry automatically."
 msgstr ""

@@ -45,12 +45,6 @@ return view.extend({
 		var ouiStatus = {};
 		try { ouiStatus = JSON.parse(data[6] || '{}') || {}; } catch (e) { ouiStatus = {}; }
 
-		var isZh = /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || '');
-		function tr(en, zh) {
-			var t = _(en);
-			return (t === en && isZh && zh) ? zh : t;
-		}
-
 		var m, s, o;
 
 		m = new form.Map('watchtower', _('Settings'),
@@ -82,9 +76,9 @@ return view.extend({
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (!/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v))
-				return tr('Must be a valid http:// or https:// URL without spaces.', '必须是以 http:// 或 https:// 开头的有效地址且不能含空格');
+				return _('Must be a valid http:// or https:// URL without spaces.');
 			if (prefix && v.indexOf(prefix) !== 0)
-				return tr('Must start with %s', '必须以 %s 开头').format(prefix);
+				return _('Must start with %s').format(prefix);
 			return true;
 		}
 		function validateUrlList(section_id, value) {
@@ -94,7 +88,7 @@ return view.extend({
 				var line = lines[i].trim();
 				if (!line) continue;
 				if (!/^https?:\/\/[^\s]+$/i.test(line))
-					return tr('Line %d is not a valid http(s) URL.', '第 %d 行不是有效的 http(s) URL').format(i + 1);
+					return _('Line %d is not a valid http(s) URL.').format(i + 1);
 			}
 			return true;
 		}
@@ -102,43 +96,43 @@ return view.extend({
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))
-				return tr('Must be a valid email address.', '请输入有效的邮箱地址');
+				return _('Must be a valid email address.');
 			return true;
 		}
 		function validateNoSpaces(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			if (/\s/.test(String(value)))
-				return tr('Must not contain spaces or line breaks.', '不能包含空格或换行符');
+				return _('Must not contain spaces or line breaks.');
 			return true;
 		}
 		function validateWebhookKey(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (/\s/.test(String(value)))
-				return tr('Must not contain spaces or line breaks.', '不能包含空格或换行符');
+				return _('Must not contain spaces or line breaks.');
 			if (/^https?:\/\//i.test(v))
-				return tr('Enter only the key/token suffix, not the full URL.', '仅填写末尾密钥部分，无需包含前缀 URL');
+				return _('Enter only the key/token suffix, not the full URL.');
 			return true;
 		}
 		function validateTgToken(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (!/^\d+:[A-Za-z0-9_-]{10,}$/.test(v))
-				return tr('Format must be BotID:Secret (e.g. 123456:ABC...).', '格式须为 数字ID:密钥（如 123456:ABC...）');
+				return _('Format must be BotID:Secret (e.g. 123456:ABC...).');
 			return true;
 		}
 		function validateTgChatId(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (!/^(-?\d+|@[A-Za-z0-9_]{3,})$/.test(v))
-				return tr('Must be a numeric ID or @channel username.', '须为数字 ID（个人/群组）或 @频道名');
+				return _('Must be a numeric ID or @channel username.');
 			return true;
 		}
 		function validateBarkLevel(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			var v = String(value).trim();
 			if (v !== 'active' && v !== 'timeSensitive' && v !== 'passive')
-				return tr('Must be active, timeSensitive, or passive.', '仅支持 active、timeSensitive 或 passive');
+				return _('Must be active, timeSensitive, or passive.');
 			return true;
 		}
 		function validateJsonText(section_id, value) {
@@ -146,9 +140,9 @@ return view.extend({
 			try {
 				var obj = JSON.parse(value);
 				if (!obj || typeof obj !== 'object' || Array.isArray(obj))
-					return tr('Custom Push JSON must be a JSON object.', '自定义推送模板必须是 JSON 对象');
+					return _('Custom Push JSON must be a JSON object.');
 			} catch (e) {
-				return tr('Invalid JSON syntax: %s', 'JSON 语法错误：%s').format(e.message || '');
+				return _('Invalid JSON syntax: %s').format(e.message || '');
 			}
 			return true;
 		}
@@ -157,11 +151,11 @@ return view.extend({
 			var v = String(value).trim();
 			var idx = v.indexOf('-');
 			if (idx <= 0 || idx >= v.length - 1)
-				return tr('Format must be MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone).', '格式须为 MAC-别名（如 AA:BB:CC:DD:EE:FF-我的手机）');
+				return _('Format must be MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone).');
 			var mac = v.slice(0, idx).trim();
 			var alias = v.slice(idx + 1).trim();
 			if (!MAC_RE.test(mac) || !alias)
-				return tr('Format must be MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone).', '格式须为 MAC-别名（如 AA:BB:CC:DD:EE:FF-我的手机）');
+				return _('Format must be MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone).');
 			return true;
 		}
 		function validateMacGroup(section_id, value) {
@@ -169,7 +163,7 @@ return view.extend({
 			var parts = String(value).trim().split('|');
 			for (var i = 0; i < parts.length; i++) {
 				if (!MAC_RE.test(parts[i].trim()))
-					return tr('Must be MAC or MAC|MAC (e.g. AA:BB:CC:DD:EE:FF).', '格式须为 MAC 或 MAC|MAC（如 AA:BB:CC:DD:EE:FF）');
+					return _('Must be MAC or MAC|MAC (e.g. AA:BB:CC:DD:EE:FF).');
 			}
 			return true;
 		}
@@ -180,7 +174,7 @@ return view.extend({
 				var line = lines[i].trim();
 				if (!line) continue;
 				if (!MAC_RE.test(line))
-					return tr('Line %d is not a valid MAC address.', '第 %d 行不是有效的 MAC 地址').format(i + 1);
+					return _('Line %d is not a valid MAC address.').format(i + 1);
 			}
 			return true;
 		}
@@ -188,21 +182,21 @@ return view.extend({
 			if (isEmptyVal(value)) return true;
 			var n = Number(value);
 			if (!isFinite(n) || n <= 0)
-				return tr('Must be greater than 0.', '必须大于 0');
+				return _('Must be greater than 0.');
 			return true;
 		}
 		function validateSingleLine(section_id, value) {
 			if (isEmptyVal(value)) return true;
 			if (/[\r\n\0]/.test(String(value)))
-				return tr('Must be a single line without line breaks.', '不能包含换行符');
+				return _('Must be a single line without line breaks.');
 			return true;
 		}
 
 		/* ================= Basic Settings Tab ================= */
 		o = markGroup(
 			s.taboption('basic', form.ListValue, 'jsonpath', _('Push Mode')),
-			tr('Push Channel & Test', '推送通道与测试'),
-			tr('Select notification service and configure credentials.', '选择消息推送服务并填写对应凭证。')
+			_('Push Channel & Test'),
+			_('Select notification service and configure credentials.')
 		);
 		o.default = '/usr/bin/watchtower/api/telegram.json';
 		o.rmempty = false;
@@ -220,7 +214,7 @@ return view.extend({
 
 		/* Discord */
 		o = s.taboption('basic', form.Value, 'discord_webhook', _('Discord Webhook URL'),
-			tr('Starts with https://discord.com/api/webhooks/', '以 https://discord.com/api/webhooks/ 开头'));
+			_('Starts with https://discord.com/api/webhooks/'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/discord.json');
@@ -228,7 +222,7 @@ return view.extend({
 
 		/* ntfy */
 		o = s.taboption('basic', form.Value, 'ntfy_server', _('ntfy Server URL'),
-			tr('Defaults to https://ntfy.sh', '默认 https://ntfy.sh，可填自建地址'));
+			_('Defaults to https://ntfy.sh'));
 		o.default = 'https://ntfy.sh';
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/ntfy.json');
@@ -285,21 +279,21 @@ return view.extend({
 
 		/* Telegram */
 		o = s.taboption('basic', form.Value, 'tg_token', _('Telegram Bot Token'),
-			tr('Created via @BotFather', '通过 @BotFather 创建获取'));
+			_('Created via @BotFather'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/telegram.json');
 		o.validate = validateTgToken;
 
 		o = s.taboption('basic', form.Value, 'tg_chatid', _('Telegram Chat ID'),
-			tr('User ID or group ID', '可填写用户 ID 或群组 ID'));
+			_('User ID or group ID'));
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/telegram.json');
 		o.validate = validateTgChatId;
 
 		/* Slack */
 		o = s.taboption('basic', form.Value, 'slack_webhook', _('Slack Webhook URL'),
-			tr('Starts with https://hooks.slack.com/services/', '以 https://hooks.slack.com/services/ 开头'));
+			_('Starts with https://hooks.slack.com/services/'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/slack.json');
@@ -307,7 +301,7 @@ return view.extend({
 
 		/* Mattermost */
 		o = s.taboption('basic', form.Value, 'mattermost_webhook', _('Mattermost Webhook URL'),
-			tr('Starts with https://your-mattermost/hooks/', '以 https://你的域名/hooks/ 开头'));
+			_('Starts with https://your-mattermost/hooks/'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/mattermost.json');
@@ -315,7 +309,7 @@ return view.extend({
 
 		/* DingTalk */
 		o = s.taboption('basic', form.Value, 'dd_webhook', _('Webhook'),
-			tr('Enter only the value after access_token=', '仅填写 access_token= 后的密钥部分'));
+			_('Enter only the value after access_token='));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/dingding.json');
@@ -323,7 +317,7 @@ return view.extend({
 
 		/* WeCom */
 		o = s.taboption('basic', form.Value, 'we_webhook', _('Webhook'),
-			tr('Enter only the value after key=', '仅填写 key= 后的密钥部分'));
+			_('Enter only the value after key='));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/ent_wechat.json');
@@ -331,7 +325,7 @@ return view.extend({
 
 		/* Feishu */
 		o = s.taboption('basic', form.Value, 'fs_webhook', _('WebHook'),
-			tr('Enter only the value after /hook/', '仅填写 /hook/ 后的密钥部分'));
+			_('Enter only the value after /hook/'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/feishu.json');
@@ -339,7 +333,7 @@ return view.extend({
 
 		/* Bark */
 		o = s.taboption('basic', form.Value, 'bark_token', _('Bark Token'),
-			tr('Device key from the Bark app', 'Bark 客户端获取的推送密钥'));
+			_('Device key from the Bark app'));
 		o.password = true;
 		o.rmempty = true;
 		o.depends('jsonpath', '/usr/bin/watchtower/api/bark.json');
@@ -351,13 +345,13 @@ return view.extend({
 		o.depends('jsonpath', '/usr/bin/watchtower/api/bark.json');
 
 		o = s.taboption('basic', form.Value, 'bark_srv', _('Bark Server'),
-			tr('e.g. https://your.domain:port', '例如 https://your.domain:port'));
+			_('e.g. https://your.domain:port'));
 		o.rmempty = true;
 		o.depends('bark_srv_enable', '1');
 		o.validate = function (s_id, v) { return validateHttpUrl(s_id, v); };
 
 		o = s.taboption('basic', form.Value, 'bark_sound', _('Bark Sound'),
-			tr('e.g. silence.caf', '例如 silence.caf'));
+			_('e.g. silence.caf'));
 		o.rmempty = true;
 		o.default = 'silence.caf';
 		o.depends('jsonpath', '/usr/bin/watchtower/api/bark.json');
@@ -369,14 +363,14 @@ return view.extend({
 		o.depends('jsonpath', '/usr/bin/watchtower/api/bark.json');
 
 		o = s.taboption('basic', form.Value, 'bark_icon', _('Bark Icon'),
-			tr('Icon image URL (iOS 15+)', '推送图标 URL（需 iOS 15+）'));
+			_('Icon image URL (iOS 15+)'));
 		o.rmempty = true;
 		o.default = 'http://day.app/assets/images/avatar.jpg';
 		o.depends('bark_icon_enable', '1');
 		o.validate = function (s_id, v) { return validateHttpUrl(s_id, v); };
 
 		o = s.taboption('basic', form.Value, 'bark_level', _('Bark Level'),
-			tr('active | timeSensitive | passive', '可选 active（默认）/ timeSensitive（专注模式可见）/ passive（静默）'));
+			_('active | timeSensitive | passive'));
 		o.rmempty = true;
 		o.default = 'active';
 		o.depends('jsonpath', '/usr/bin/watchtower/api/bark.json');
@@ -411,16 +405,16 @@ return view.extend({
 				return fs.exec('/usr/bin/watchtower/watchtower', ['test']).then(function (res) {
 					ui.hideModal();
 					if (res && res.code === 0) {
-						common.showToast(tr('Test message sent.', '测试消息已发送。'), 'info');
+						common.showToast(_('Test message sent.'), 'info');
 					} else {
-						common.showToast(tr('Test message failed. Please check the Log page for details.', '测试消息发送失败，请前往日志页面查看详情。'), 'error');
+						common.showToast(_('Test message failed. Please check the Log page for details.'), 'error');
 					}
 				}).catch(function (err) {
 					ui.hideModal();
-					common.showToast(String(err || tr('Test message failed.', '测试消息发送失败。')), 'error');
+					common.showToast(String(err || _('Test message failed.')), 'error');
 				});
 			}).catch(function (err) {
-				common.showToast(String(err || tr('Save failed. Please check your settings.', '保存失败，请检查配置项。')), 'error');
+				common.showToast(String(err || _('Save failed. Please check your settings.')), 'error');
 			}).finally(function () {
 				if (btn) btn.disabled = false;
 			});
@@ -428,17 +422,17 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('basic', form.Value, 'device_name', _('Local Device Name')),
-			tr('Device Identity & General', '本机识别与常规设置'),
-			tr('Configure device name, polling interval, logging, and aliases.', '配置本机名称、检测间隔、运行日志与设备别名。')
+			_('Device Identity & General'),
+			_('Configure device name, polling interval, logging, and aliases.')
 		);
 		o.rmempty = true;
-		o.description = tr('Shown in alert titles to identify this router.', '显示在推送标题中以区分来源设备');
+		o.description = _('Shown in alert titles to identify this router.');
 
 		o = s.taboption('basic', form.Value, 'sleeptime', _('Detection Interval'));
 		o.rmempty = true;
 		o.default = '60';
 		o.datatype = 'and(uinteger,min(10))';
-		o.description = tr('Polling interval in seconds (min 10).', '单位：秒（最小 10），越短响应越快、占用略高');
+		o.description = _('Polling interval in seconds (min 10).');
 
 		o = s.taboption('basic', form.Flag, 'debuglevel', _('Enable Logging'));
 		o.default = '1';
@@ -447,41 +441,41 @@ return view.extend({
 		o = s.taboption('basic', form.DynamicList, 'device_aliases', _('Device Alias'));
 		o.rmempty = true;
 		o.placeholder = 'AA:BB:CC:DD:EE:FF-MyPhone';
-		o.description = tr('Format: MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone)', '格式：MAC-别名，如 AA:BB:CC:DD:EE:FF-我的手机');
+		o.description = _('Format: MAC-Alias (e.g. AA:BB:CC:DD:EE:FF-MyPhone)');
 		o.validate = validateDeviceAlias;
 
 		o = markGroup(
 			s.taboption('basic', form.ListValue, 'oui_data', _('MAC Device Info Database')),
-			tr('MAC Vendor Database (OUI)', 'MAC 厂商识别策略'),
-			tr('Select OUI lookup mode and update policy.', '选择 MAC 厂商识别模式与自动更新策略。')
+			_('MAC Vendor Database (OUI)'),
+			_('Select OUI lookup mode and update policy.')
 		);
 		o.rmempty = false;
 		o.default = '0';
-		o.value('off', tr('Disable', '禁用'));
-		o.value('0', tr('Built-in Initial DB', '内置初始库'));
-		o.value('1', tr('Auto-Updated Lite DB', '自动更新精简库'));
-		o.value('2', tr('Auto-Updated Full DB', '自动更新完整库'));
-		o.value('3', tr('Built-in + On-Demand Cache', '内置初始库 + 按需联网缓存'));
+		o.value('off', _('Disable'));
+		o.value('0', _('Built-in Initial DB'));
+		o.value('1', _('Auto-Updated Lite DB'));
+		o.value('2', _('Auto-Updated Full DB'));
+		o.value('3', _('Built-in + On-Demand Cache'));
 
-		o = s.taboption('basic', form.ListValue, 'oui_update_cycle', tr('OUI Update Policy', 'OUI 更新策略'));
+		o = s.taboption('basic', form.ListValue, 'oui_update_cycle', _('OUI Update Policy'));
 		o.default = '30';
 		o.rmempty = false;
 		o.depends('oui_data', '1');
 		o.depends('oui_data', '2');
-		o.value('0', tr('Manual Only', '仅手动更新'));
-		o.value('7', tr('Every 7 Days', '每 7 天'));
-		o.value('30', tr('Every 30 Days', '每 30 天'));
-		o.value('startup', tr('On Service Start', '启动服务时'));
+		o.value('0', _('Manual Only'));
+		o.value('7', _('Every 7 Days'));
+		o.value('30', _('Every 30 Days'));
+		o.value('startup', _('On Service Start'));
 
-		o = s.taboption('basic', form.ListValue, 'oui_source', tr('OUI Data Source', 'OUI 更新源'));
+		o = s.taboption('basic', form.ListValue, 'oui_source', _('OUI Data Source'));
 		o.default = 'ieee';
 		o.rmempty = false;
 		o.depends('oui_data', '1');
 		o.depends('oui_data', '2');
-		o.value('ieee', tr('Official IEEE', 'IEEE 官方源'));
-		o.value('custom', tr('Custom URL', '自定义 URL'));
+		o.value('ieee', _('Official IEEE'));
+		o.value('custom', _('Custom URL'));
 
-		o = s.taboption('basic', form.Value, 'oui_custom_url', tr('Custom OUI URL', '自定义 OUI 地址'));
+		o = s.taboption('basic', form.Value, 'oui_custom_url', _('Custom OUI URL'));
 		o.rmempty = true;
 		o.placeholder = 'https://standards-oui.ieee.org/oui/oui.txt';
 		o.depends('oui_source', 'custom');
@@ -493,7 +487,7 @@ return view.extend({
 		o.depends('oui_data', '1');
 		o.depends('oui_data', '2');
 		o.depends('oui_data', '3');
-		o.description = tr('Store in /tmp; cleared on reboot.', '保存在 /tmp，重启后清空');
+		o.description = _('Store in /tmp; cleared on reboot.');
 
 		var ouiTableEl = E('table', { 'class': 'table', 'id': 'watchtower_oui_table' });
 
@@ -503,7 +497,7 @@ return view.extend({
 			var isUpdated = !!cur.db_exists;
 			var activeCnt = isUpdated ? (cur.db_count || 0) : builtinCnt;
 			var cacheCnt = cur.cache_count || 0;
-			var scopeLabel = cur.db_scope === '2' ? tr('Full', '完整库') : (cur.db_scope === '1' ? tr('Lite', '精简库') : '');
+			var scopeLabel = cur.db_scope === '2' ? _('Full') : (cur.db_scope === '1' ? _('Lite') : '');
 
 			var updBtn = E('button', {
 				'type': 'button',
@@ -514,8 +508,8 @@ return view.extend({
 					return m.save().then(function () {
 						return common.applyUciQuiet(10);
 					}).then(function () {
-						ui.showModal(tr('Updating OUI Database', '正在更新 OUI 数据库'), [
-							E('p', { 'class': 'spinning' }, tr('Downloading and parsing OUI data...', '正在下载并解析 OUI 厂商库...'))
+						ui.showModal(_('Updating OUI Database'), [
+							E('p', { 'class': 'spinning' }, _('Downloading and parsing OUI data...'))
 						]);
 						return fs.exec('/usr/bin/watchtower/oui.sh', ['update-bg']).then(function () {
 							var tries = 0;
@@ -535,24 +529,24 @@ return view.extend({
 									renderOuiTable(ouiStatus);
 									ui.hideModal();
 									if (next.last_error) {
-										common.showToast(tr('Failed to update OUI database. Please check Log.', 'OUI 数据库更新失败，请查看日志。'), 'error');
+										common.showToast(_('Failed to update OUI database. Please check Log.'), 'error');
 									} else if (next.updating) {
-										common.showToast(tr('OUI update is still running in background.', 'OUI 更新仍在后台进行，请稍后刷新。'), 'info');
+										common.showToast(_('OUI update is still running in background.'), 'info');
 									} else {
-										common.showToast(tr('OUI database updated.', 'OUI 数据库已更新。'), 'info');
+										common.showToast(_('OUI database updated.'), 'info');
 									}
 								});
 							}
 							return pollUpd();
 						}).catch(function (err) {
 							ui.hideModal();
-							common.showToast(String(err || tr('OUI update failed.', 'OUI 更新失败。')), 'error');
+							common.showToast(String(err || _('OUI update failed.')), 'error');
 						});
 					}).finally(function () {
 						btn.disabled = false;
 					});
 				}
-			}, isUpdated ? tr('Re-update', '重新更新') : tr('Update Now', '立即更新'));
+			}, isUpdated ? _('Re-update') : _('Update Now'));
 
 			var resetDbBtn = isUpdated ? E('button', {
 				'type': 'button',
@@ -561,7 +555,7 @@ return view.extend({
 					var btn = ev.currentTarget;
 					btn.disabled = true;
 					return fs.exec('/usr/bin/watchtower/oui.sh', ['reset-db']).then(function () {
-						common.showToast(tr('Restored to built-in initial database.', '已恢复内置初始库。'), 'info');
+						common.showToast(_('Restored to built-in initial database.'), 'info');
 						return fs.exec_direct('/usr/bin/watchtower/oui.sh', ['status']).then(function (raw) {
 							try { ouiStatus = JSON.parse(raw || '{}') || {}; } catch (e) {}
 							renderOuiTable(ouiStatus);
@@ -570,7 +564,7 @@ return view.extend({
 						btn.disabled = false;
 					});
 				}
-			}, tr('Restore Initial', '恢复初始')) : null;
+			}, _('Restore Initial')) : null;
 
 			var clrCacheBtn = E('button', {
 				'type': 'button',
@@ -580,7 +574,7 @@ return view.extend({
 					var btn = ev.currentTarget;
 					btn.disabled = true;
 					return fs.exec('/usr/bin/watchtower/oui.sh', ['clear-cache']).then(function () {
-						common.showToast(tr('Cleared online query cache.', '已清理在线查询缓存。'), 'info');
+						common.showToast(_('Cleared online query cache.'), 'info');
 						return fs.exec_direct('/usr/bin/watchtower/oui.sh', ['status']).then(function (raw) {
 							try { ouiStatus = JSON.parse(raw || '{}') || {}; } catch (e) {}
 							renderOuiTable(ouiStatus);
@@ -589,7 +583,7 @@ return view.extend({
 						btn.disabled = false;
 					});
 				}
-			}, tr('Clear Cache', '清理缓存'));
+			}, _('Clear Cache'));
 
 			var localMetaParts = [];
 			if (scopeLabel) localMetaParts.push(scopeLabel);
@@ -597,37 +591,37 @@ return view.extend({
 
 			var dbStatusNodes = isUpdated
 				? [
-					E('span', { 'class': 'pb-tag pb-tag-ok', 'style': 'margin-right: 8px;' }, tr('Updated', '已更新')),
+					E('span', { 'class': 'pb-tag pb-tag-ok', 'style': 'margin-right: 8px;' }, _('Updated')),
 					E('span', { 'class': 'pb-muted' }, localMetaParts.join(' · '))
 				]
 				: [
-					E('span', { 'class': 'pb-tag pb-tag-ok' }, tr('Built-in Initial', '内置初始'))
+					E('span', { 'class': 'pb-tag pb-tag-ok' }, _('Built-in Initial'))
 				];
 
 			var dbActions = resetDbBtn ? [ updBtn, resetDbBtn ] : [ updBtn ];
 
 			dom.content(ouiTableEl, [
 				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, tr('Database', '项目')),
-					E('th', { 'class': 'th' }, tr('Entries', '规则条数')),
-					E('th', { 'class': 'th' }, tr('Status', '状态')),
-					E('th', { 'class': 'th', 'style': 'text-align: right;' }, tr('Action', '操作'))
+					E('th', { 'class': 'th' }, _('Database')),
+					E('th', { 'class': 'th' }, _('Entries')),
+					E('th', { 'class': 'th' }, _('Status')),
+					E('th', { 'class': 'th', 'style': 'text-align: right;' }, _('Action'))
 				]),
 				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td pb-nowrap', 'data-title': tr('Database', '项目') }, [ E('strong', {}, tr('Local Vendor DB', '本地厂商库')) ]),
-					E('td', { 'class': 'td pb-nowrap', 'data-title': tr('Entries', '规则条数') }, activeCnt + tr(' entries', ' 条')),
-					E('td', { 'class': 'td', 'data-title': tr('Status', '状态') }, dbStatusNodes),
-					E('td', { 'class': 'td cbi-section-actions', 'data-title': tr('Action', '操作') }, [
+					E('td', { 'class': 'td pb-nowrap', 'data-title': _('Database') }, [ E('strong', {}, _('Local Vendor DB')) ]),
+					E('td', { 'class': 'td pb-nowrap', 'data-title': _('Entries') }, activeCnt + _(' entries')),
+					E('td', { 'class': 'td', 'data-title': _('Status') }, dbStatusNodes),
+					E('td', { 'class': 'td cbi-section-actions', 'data-title': _('Action') }, [
 						E('div', { 'style': 'display: inline-flex; flex-wrap: nowrap; gap: 6px; justify-content: flex-end;' }, dbActions)
 					])
 				]),
 				E('tr', { 'class': 'tr' }, [
-					E('td', { 'class': 'td pb-nowrap', 'data-title': tr('Database', '项目') }, [ E('strong', {}, tr('Online Query Cache', '在线查询缓存')) ]),
-					E('td', { 'class': 'td pb-nowrap', 'data-title': tr('Entries', '规则条数') }, cacheCnt + tr(' entries', ' 条')),
-					E('td', { 'class': 'td', 'data-title': tr('Status', '状态') }, [
-						E('span', { 'class': 'pb-tag ' + (cacheCnt > 0 ? 'pb-tag-info' : 'pb-tag-muted') }, cacheCnt > 0 ? tr('Cached', '已缓存') : tr('Empty', '空'))
+					E('td', { 'class': 'td pb-nowrap', 'data-title': _('Database') }, [ E('strong', {}, _('Online Query Cache')) ]),
+					E('td', { 'class': 'td pb-nowrap', 'data-title': _('Entries') }, cacheCnt + _(' entries')),
+					E('td', { 'class': 'td', 'data-title': _('Status') }, [
+						E('span', { 'class': 'pb-tag ' + (cacheCnt > 0 ? 'pb-tag-info' : 'pb-tag-muted') }, cacheCnt > 0 ? _('Cached') : _('Empty'))
 					]),
-					E('td', { 'class': 'td cbi-section-actions', 'data-title': tr('Action', '操作') }, [ clrCacheBtn ])
+					E('td', { 'class': 'td cbi-section-actions', 'data-title': _('Action') }, [ clrCacheBtn ])
 				])
 			]);
 		}
@@ -659,10 +653,7 @@ return view.extend({
 			});
 			if (isChecked) chk.checked = true;
 
-			var rtDesc = tr(
-				'WAN IP and Web/SSH login events push immediately; device online/offline checks follow the polling interval.',
-				'WAN IP 变动与 Web/SSH 登录即时推送；设备上下线按检测间隔检测。'
-			);
+			var rtDesc = _('WAN IP and Web/SSH login events push immediately; device online/offline checks follow the polling interval.');
 
 			return E('div', { 'class': 'pb-rt-master' }, [
 				E('div', { 'class': 'pb-rt-master-info' }, [
@@ -685,8 +676,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('realtime', form.ListValue, 'watchtower_ipv4', _('IPv4 Change Notification')),
-			tr('Public IP Change Alerts', '公网 IP 变动推送'),
-			tr('Monitor WAN IPv4 / IPv6 address changes.', '监控 WAN 口 IPv4 / IPv6 变动并推送通知。')
+			_('Public IP Change Alerts'),
+			_('Monitor WAN IPv4 / IPv6 address changes.')
 		);
 		o.rmempty = true;
 		o.default = '';
@@ -697,7 +688,7 @@ return view.extend({
 		o = s.taboption('realtime', form.ListValue, 'ipv4_interface', _('Interface Name'));
 		o.rmempty = true;
 		o.depends('watchtower_ipv4', '1');
-		o.description = tr('Default: wan', '多 WAN 时手动指定，默认选 wan');
+		o.description = _('Default: wan');
 		for (var dev in devices) {
 			if (dev !== 'lo' && !dev.match(/^ifb.*/)) {
 				o.value(dev, dev);
@@ -708,7 +699,7 @@ return view.extend({
 		o.rows = 8;
 		o.wrap = 'soft';
 		o.depends('watchtower_ipv4', '2');
-		o.description = tr('One API URL per line, queried randomly.', '每行一个接口地址，随机选用');
+		o.description = _('One API URL per line, queried randomly.');
 		o.validate = validateUrlList;
 		o.cfgvalue = function () {
 			return ipv4ListContent;
@@ -727,7 +718,7 @@ return view.extend({
 		o = s.taboption('realtime', form.ListValue, 'ipv6_interface', _('Interface Name'));
 		o.rmempty = true;
 		o.depends('watchtower_ipv6', '1');
-		o.description = tr('Default: wan', '多 WAN 时手动指定，默认选 wan');
+		o.description = _('Default: wan');
 		for (var dev in devices) {
 			if (dev !== 'lo' && !dev.match(/^ifb.*/)) {
 				o.value(dev, dev);
@@ -738,7 +729,7 @@ return view.extend({
 		o.rows = 8;
 		o.wrap = 'soft';
 		o.depends('watchtower_ipv6', '2');
-		o.description = tr('One API URL per line, queried randomly.', '每行一个接口地址，随机选用');
+		o.description = _('One API URL per line, queried randomly.');
 		o.validate = validateUrlList;
 		o.cfgvalue = function () {
 			return ipv6ListContent;
@@ -749,8 +740,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('realtime', form.Flag, 'web_logged', _('Web Login Alert')),
-			tr('Router Login & Security Alerts', '路由登录与安全提醒'),
-			tr('Alert on Web/SSH logins and failed attempts.', '监控 Web 与 SSH 登录及失败尝试，支持 IP 白名单。')
+			_('Router Login & Security Alerts'),
+			_('Alert on Web/SSH logins and failed attempts.')
 		);
 		o.default = '0';
 		o.rmempty = true;
@@ -774,9 +765,6 @@ return view.extend({
 		o.depends('ssh_login_failed', '1');
 		o.description = _('Push Alert After Exceeding Limit');
 
-		var ipWhitelistDesc = _('Ignore whitelist login alerts. Mask notation not supported.');
-		if (ipWhitelistDesc === 'Ignore whitelist login alerts. Mask notation not supported.' && /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || ''))
-			ipWhitelistDesc = '忽略白名单登录提醒，暂不支持掩码位表示';
 		o = s.taboption('realtime', form.DynamicList, 'ip_white_list', _('IP Whitelist'));
 		o.datatype = 'ipaddr';
 		o.rmempty = true;
@@ -784,7 +772,7 @@ return view.extend({
 		o.depends('ssh_logged', '1');
 		o.depends('web_login_failed', '1');
 		o.depends('ssh_login_failed', '1');
-		o.description = ipWhitelistDesc;
+		o.description = _('Ignore whitelist login alerts. Mask notation not supported.');
 		for (var mac in hosts) {
 			var hip = common.getHostIPv4(hosts[mac]);
 			if (hip) {
@@ -794,8 +782,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('realtime', form.Flag, 'watchtower_up', _('Device Online Notification')),
-			tr('Client Online / Offline Alerts', '终端设备上下线通知'),
-			tr('Monitor LAN client status with blacklist/whitelist filters.', '监测终端上下线并支持黑白名单过滤。')
+			_('Client Online / Offline Alerts'),
+			_('Monitor LAN client status with blacklist/whitelist filters.')
 		);
 		o.default = '1';
 		o.rmempty = false;
@@ -830,7 +818,7 @@ return view.extend({
 		o.rows = 6;
 		o.wrap = 'soft';
 		o.depends('new_device_filter', 'unknown');
-		o.description = tr('Known MACs for "Unknown Only" mode, one per line.', '已记录过的 MAC 列表（每行一个），清空可重新触发首次上线通知');
+		o.description = _('Known MACs for "Unknown Only" mode, one per line.');
 		o.validate = validateMacListLines;
 		o.cfgvalue = function () {
 			return knownMacsContent;
@@ -846,8 +834,8 @@ return view.extend({
 		/* ================= Scheduled Push Tab ================= */
 		o = markGroup(
 			s.taboption('crontab', form.Flag, 'cpuload_enable', _('CPU Load Alert')),
-			tr('System Load & Temperature Alerts', '系统负载与温度告警'),
-			tr('Alert when CPU load or temperature exceeds thresholds.', 'CPU 负载或温度超阈值时推送告警。')
+			_('System Load & Temperature Alerts'),
+			_('Alert when CPU load or temperature exceeds thresholds.')
 		);
 		o.default = '1';
 		o.rmempty = false;
@@ -868,12 +856,12 @@ return view.extend({
 		o.default = '80';
 		o.datatype = 'range(1, 150)';
 		o.depends('temperature_enable', '1');
-		o.description = tr('Alerts after 5 mins continuous exceedance (max 1/hour).', '连续超阈值 5 分钟后告警，每小时最多 1 次');
+		o.description = _('Alerts after 5 mins continuous exceedance (max 1/hour).');
 
 		o = markGroup(
 			s.taboption('crontab', form.ListValue, 'crontab', _('Cron Settings')),
-			tr('Scheduled Status Reports', '定时状态报告'),
-			tr('Send periodic system status and client reports.', '定时推送路由状态与在线终端报告。')
+			_('Scheduled Status Reports'),
+			_('Send periodic system status and client reports.')
 		);
 		o.rmempty = true;
 		o.default = '';
@@ -898,7 +886,7 @@ return view.extend({
 		o.default = '6';
 		o.datatype = 'uinteger';
 		o.depends('crontab', '2');
-		o.description = _('<br/>Sends every * hours starting from 00:00');
+		o.description = _('Sends every * hours starting from 00:00');
 
 		o = s.taboption('crontab', form.Flag, 'router_status', _('System Status'));
 		o.default = '1';
@@ -926,13 +914,13 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('crontab', form.Value, 'google_check_timeout', _('Global Internet Detection Timeout')),
-			tr('Connectivity Check & Manual Trigger', '外网探测与手动测试'),
-			tr('Configure connectivity timeout and send a report on demand.', '设置外网探测超时并支持手动推送一次报告。')
+			_('Connectivity Check & Manual Trigger'),
+			_('Configure connectivity timeout and send a report on demand.')
 		);
 		o.rmempty = true;
 		o.default = '10';
 		o.datatype = 'and(uinteger,min(3))';
-		o.description = tr('Timeout in seconds.', '单位：秒');
+		o.description = _('Timeout in seconds.');
 
 		o = s.taboption('crontab', form.Button, '_send_manual', _('Send Manually'));
 		o.inputtitle = _('Send');
@@ -941,11 +929,8 @@ return view.extend({
 		o.depends('crontab', '2');
 		o.onclick = function (ev) {
 			var btn = ev.currentTarget;
-			var isZh = /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || '');
 			var okMsg = _('Scheduled report sent.');
-			if (okMsg === 'Scheduled report sent.' && isZh) okMsg = '定时状态报告已发送。';
 			var errMsg = _('Scheduled report failed. Please check the Log page for details.');
-			if (errMsg === 'Scheduled report failed. Please check the Log page for details.' && isZh) errMsg = '定时状态报告发送失败，请检查设置或查看运行日志。';
 			if (btn) btn.disabled = true;
 			return m.save().then(function () {
 				return common.applyUciQuiet(10);
@@ -965,7 +950,7 @@ return view.extend({
 					common.showToast(String(err || errMsg), 'error');
 				});
 			}).catch(function (err) {
-				common.showToast(String(err || tr('Save failed. Please check your settings.', '保存失败，请检查配置项。')), 'error');
+				common.showToast(String(err || _('Save failed. Please check your settings.')), 'error');
 			}).finally(function () {
 				if (btn) btn.disabled = false;
 			});
@@ -974,15 +959,15 @@ return view.extend({
 		/* ================= DND Tab ================= */
 		o = markGroup(
 			s.taboption('disturb', form.ListValue, 'watchtower_sheep', _('DND Time Settings')),
-			tr('Quiet Hours Schedule', '时段免打扰'),
-			tr('Pause alerts during configured quiet hours.', '在指定时段内暂停消息推送。')
+			_('Quiet Hours Schedule'),
+			_('Pause alerts during configured quiet hours.')
 		);
 		o.default = '';
 		o.rmempty = true;
 		o.value('', _('Disable'));
 		o.value('1', _('Mode 1: Script Suspended'));
 		o.value('2', _('Mode 2: Silent Mode'));
-		o.description = tr('Mode 1 pauses all checks; Mode 2 checks silently.', '模式 1 暂停全部检测；模式 2 仅静默推送');
+		o.description = _('Mode 1 pauses all checks; Mode 2 checks silently.');
 
 		o = s.taboption('disturb', form.ListValue, 'starttime', _('DND Start Time'));
 		o.rmempty = false;
@@ -1006,8 +991,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('disturb', form.ListValue, 'macmechanism', _('MAC Filter')),
-			tr('Device Notification Filter (Rule 1)', '设备上下线过滤（规则一）'),
-			tr('Filter device alerts by MAC list or interface.', '按 MAC 列表或接口过滤设备上下线推送。')
+			_('Device Notification Filter (Rule 1)'),
+			_('Filter device alerts by MAC list or interface.')
 		);
 		o.default = '';
 		o.value('', _('Disable'));
@@ -1019,7 +1004,7 @@ return view.extend({
 		o = s.taboption('disturb', form.DynamicList, 'watchtower_whitelist', _('Ignore List'));
 		o.rmempty = true;
 		o.depends('macmechanism', 'allow');
-		o.description = tr('Use MAC|MAC to group multiple MACs as one user.', '支持用 MAC|MAC 绑定多设备为同一用户，全离线后才推送');
+		o.description = _('Use MAC|MAC to group multiple MACs as one user.');
 		o.validate = validateMacGroup;
 		for (var mac in hosts) {
 			var hname = hosts[mac].name || common.getHostIPv4(hosts[mac]) || '';
@@ -1029,7 +1014,7 @@ return view.extend({
 		o = s.taboption('disturb', form.DynamicList, 'watchtower_blacklist', _('Watchlist'));
 		o.rmempty = true;
 		o.depends('macmechanism', 'block');
-		o.description = tr('Use MAC|MAC to group multiple MACs as one user.', '支持用 MAC|MAC 绑定多设备为同一用户，全离线后才推送');
+		o.description = _('Use MAC|MAC to group multiple MACs as one user.');
 		o.validate = validateMacGroup;
 		for (var mac in hosts) {
 			var hname = hosts[mac].name || common.getHostIPv4(hosts[mac]) || '';
@@ -1047,8 +1032,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('disturb', form.ListValue, 'macmechanism2', _('MAC Filter 2')),
-			tr('Presence-Based DND (Rule 2)', '条件联动免打扰（规则二）'),
-			tr('Silence alerts based on whether key devices are online.', '按关键设备在线/离线状态自动静默推送。')
+			_('Presence-Based DND (Rule 2)'),
+			_('Silence alerts based on whether key devices are online.')
 		);
 		o.default = '';
 		o.value('', _('Disable'));
@@ -1082,8 +1067,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('advanced', form.Value, 'up_timeout', _('Device Online Timeout (s)')),
-			tr('Client Probing & Concurrency', '终端探测与并发参数'),
-			tr('Adjust probe timeouts, retries, and worker threads.', '调整设备上下线探测超时、重试次数与并发线程。')
+			_('Client Probing & Concurrency'),
+			_('Adjust probe timeouts, retries, and worker threads.')
 		);
 		o.default = '2';
 		o.datatype = 'and(uinteger,min(1))';
@@ -1095,7 +1080,7 @@ return view.extend({
 		o = s.taboption('advanced', form.Value, 'timeout_retry_count', _('Offline Detection Count'));
 		o.default = '2';
 		o.datatype = 'and(uinteger,min(1))';
-		o.description = tr('Increase if Wi-Fi sleep causes false offline alerts.', '设备休眠易误报离线时可适当调大');
+		o.description = _('Increase if Wi-Fi sleep causes false offline alerts.');
 
 		o = s.taboption('advanced', form.Value, 'thread_num', _('Max Concurrent Threads'));
 		o.default = '3';
@@ -1103,22 +1088,22 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('advanced', form.Value, 'soc_code', _('Temperature Sensor Mode')),
-			tr('Temperature Sensor & PVE Host', '温度传感器与 PVE 采集'),
-			tr('Select sensor mode or configure PVE SSH access.', '选择温度采集方式或配置 PVE SSH 参数。')
+			_('Temperature Sensor & PVE Host'),
+			_('Select sensor mode or configure PVE SSH access.')
 		);
 		o.default = '';
 		o.rmempty = true;
 		o.value('', _('Auto (CPU / SoC Priority)'));
 		o.value('max', _('Auto (Highest Chip Temperature)'));
 		o.value('pve', _('PVE Virtual Machine'));
-		o.description = tr('You can also enter a custom command returning a number.', '也可直接填写返回温度数字的自定义命令');
+		o.description = _('You can also enter a custom command returning a number.');
 		o.validate = validateSingleLine;
 
 		o = s.taboption('advanced', form.Value, 'pve_host', _('Host Address'));
 		o.datatype = 'host';
 		o.rmempty = true;
 		o.default = '10.0.0.2';
-		o.description = tr('Requires SSH key authentication on the PVE host.', '需已配置 PVE 主机 SSH 免密登录');
+		o.description = _('Requires SSH key authentication on the PVE host.');
 		o.depends('soc_code', 'pve');
 
 		o = s.taboption('advanced', form.Value, 'pve_port', _('SSH Port'));
@@ -1181,8 +1166,8 @@ return view.extend({
 
 		o = markGroup(
 			s.taboption('advanced', form.Flag, 'err_enable', _('Unattended Tasks')),
-			tr('Unattended Recovery Tasks', '无人值守自动恢复'),
-			tr('Auto-redial or reboot on network loss or uptime limits.', '断网或运行时长超限后按条件自动重拨/重启。')
+			_('Unattended Recovery Tasks'),
+			_('Auto-redial or reboot on network loss or uptime limits.')
 		);
 		o.default = '0';
 		o.rmempty = true;
@@ -1193,13 +1178,10 @@ return view.extend({
 		o.rmempty = true;
 		o.depends('err_enable', '1');
 
-		var errWatchlistDesc = _('Executes only when all listed devices are offline.');
-		if (errWatchlistDesc === 'Executes only when all listed devices are offline.' && /^(zh|zh-cn|zh_cn|zh-hans)/i.test((L.env && L.env.lang) || document.documentElement.lang || ''))
-			errWatchlistDesc = '仅在所有关注设备均离线时执行。';
 		o = s.taboption('advanced', form.DynamicList, 'err_device_aliases', _('Watchlist'));
 		o.datatype = 'macaddr';
 		o.rmempty = true;
-		o.description = errWatchlistDesc;
+		o.description = _('Executes only when all listed devices are offline.');
 		o.depends('err_enable', '1');
 		for (var mac in hosts) {
 			var hname = hosts[mac].name || common.getHostIPv4(hosts[mac]) || '';
@@ -1212,10 +1194,7 @@ return view.extend({
 		o.value('', _('No Action'));
 		o.value('1', _('Reboot Router'));
 		o.value('2', _('Redial'));
-		o.description = tr(
-			'Options 1 and 2 will not alter configurations (max 2 retries). Please use with caution.',
-			'选项 1 和 2 不会修改路由器网络配置（最多重试 2 次），请谨慎使用。'
-		);
+		o.description = _('Options 1 and 2 will not alter configurations (max 2 retries). Please use with caution.');
 
 		o = s.taboption('advanced', form.ListValue, 'system_time_event', _('Scheduled Reboot'));
 		o.default = '';
@@ -1242,7 +1221,7 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = true;
 		o.depends('err_enable', '1');
-		o.description = tr('Not applicable for CGNAT environments.', '不适用于运营商 CGNAT 环境');
+		o.description = _('Not applicable for CGNAT environments.');
 
 		o = s.taboption('advanced', form.Value, 'public_ip_retry_count', _('Max Daily Retries'));
 		o.rmempty = true;
@@ -1332,11 +1311,11 @@ return view.extend({
 					tabEl.appendChild(E('div', { 'class': 'pb-tables-box', 'style': 'margin-bottom: 0;' }, [
 						E('div', { 'class': 'pb-header-bar' }, [
 							E('div', { 'class': 'pb-panel-head', 'style': 'margin-bottom: 0 !important;' }, [
-								E('span', {}, tr('OUI Vendor Database', 'OUI 厂商数据库')),
+								E('span', {}, _('OUI Vendor Database')),
 								E('span', { 'class': 'pb-count-pill' }, '2')
 							])
 						]),
-						E('div', { 'class': 'pb-panel-body', 'tabindex': '0', 'role': 'region', 'aria-label': tr('OUI Vendor Database', 'OUI 厂商数据库') }, [
+						E('div', { 'class': 'pb-panel-body', 'tabindex': '0', 'role': 'region', 'aria-label': _('OUI Vendor Database') }, [
 							ouiTableEl
 						])
 					]));

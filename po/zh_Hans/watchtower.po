@@ -25,8 +25,8 @@ msgstr "2. 设备白名单（永久忽略）"
 msgid "3. Other Devices Policy"
 msgstr "3. 其余设备策略"
 
-msgid "<br/>Sends every * hours starting from 00:00"
-msgstr "<br/>从 00:00 开始，每 * 小时发送一次"
+msgid "Sends every * hours starting from 00:00"
+msgstr "从 00:00 开始，每 * 小时发送一次"
 
 msgid "Action"
 msgstr "操作"
@@ -1080,3 +1080,12 @@ msgstr "ntfy 主题 (Topic)"
 
 msgid "s"
 msgstr "秒"
+
+msgid "Failed to load logs. Retrying automatically..."
+msgstr "日志读取失败，稍后将自动重试..."
+
+msgid "Failed to refresh logs. Retrying automatically."
+msgstr "日志刷新失败，稍后将自动重试。"
+
+msgid "Failed to refresh status. Will retry automatically."
+msgstr "状态刷新失败，稍后将自动重试。"
